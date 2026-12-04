@@ -42,11 +42,11 @@ def toolchain(env):
     cargo = shutil.which(env.get("CARGO", "cargo"), path=env.get("PATH"))
     if not rustc or not cargo:
         raise RuntimeError("Install Rust >= 1.96.1 before building the Lance thirdparty dependency")
-    version = subprocess.check_output([rustc, "--version"], env=env, text=True)
+    version = subprocess.check_output([rustc, "--version"], env=env, universal_newlines=True)
     match = re.match(r"rustc (\d+)\.(\d+)\.(\d+)", version)
     if not match or tuple(map(int, match.groups())) < (1, 96, 1):
         raise RuntimeError("Lance requires Rust >= 1.96.1")
-    info = subprocess.check_output([rustc, "-vV"], env=env, text=True)
+    info = subprocess.check_output([rustc, "-vV"], env=env, universal_newlines=True)
     host = next(line[len("host: "):] for line in info.splitlines() if line.startswith("host: "))
     if env.get("CARGO_BUILD_TARGET", host) != host:
         raise RuntimeError("Build Lance natively in the target platform's thirdparty environment")

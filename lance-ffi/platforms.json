@@ -1,0 +1,17 @@
+{
+  "centos7": {
+    "image": "starrocks/toolchains-centos7:main-20260707@sha256:8e3fae47e1bdfdaaba2b92816b3839f6ecbe711d09df7da4d82e01b9418688e2",
+    "glibc_floor": "2.17",
+    "runtimes": ["centos7", "rocky9", "ubuntu24"]
+  },
+  "rocky9": {
+    "image": "starrocks/toolchains-rocky9:main-20261029@sha256:2b420af3b29c85468b620c0d9e8c5b462aa1e2397eb653df8c701bdc87bfea7f",
+    "glibc_floor": "2.34",
+    "runtimes": ["rocky9", "ubuntu24"]
+  },
+  "ubuntu24": {
+    "image": "starrocks/toolchains-ubuntu:main-20261029@sha256:b7faa2771e4d98bce73e1bd31cf9269c64ef63500cbaefb35ffffa4b605eb8c8",
+    "glibc_floor": "2.39",
+    "runtimes": ["ubuntu24"]
+  }
+}
