@@ -14,35 +14,56 @@ All are included under `share/lance/` in every archive.
 
 ## Build and release
 
-Run `./lance-ffi/build.sh --output /absolute/output/path` from any directory.
+Run `./lance-ffi/build.sh --platform ubuntu24-x86_64 --output /absolute/output/path`
+from any directory. Select `centos7`, `rocky9` or `ubuntu24` with the native
+`x86_64` / `aarch64` suffix. CI passes the same selection in `PACKAGE_PLATFORM`;
+without either selection, the entrypoint defaults to Rocky9.
 Docker with Buildx and Python 3 are the only host prerequisites. The entrypoint
 builds, runs the Rust regressions and packaging tests, checks ELF compatibility,
-and reads a real dataset through a C++ consumer on Rocky9 and Ubuntu24 images.
+and reads a real dataset through a C++ consumer on the selected runtime images.
 A failed test prevents packaging. Optional `--cache-dir DIR` reuses Docker layers;
 a clean build follows exactly the same validation path.
 
 `Cargo.toml` is the single wrapper version declaration. `Cargo.lock` pins the
 Lance 12.0.0 / Arrow 58.3.0 dependency graph and is always consumed with `--locked`.
 The Rust 1.96.1 toolchain and StarRocks build/runtime images are digest-pinned in
-`Dockerfile` / `build.sh`; protoc is checksum-pinned in `ci-protoc.py`.
-The new patch version hides bundled dependency symbols and adds PIC flags to
-native dependencies; the five-function C ABI is unchanged.
+`Dockerfile` / `platforms.json`; protoc is checksum-pinned in `ci-protoc.py`.
+Version 0.1.2 restores explicit Ubuntu24 assets and adds CentOS7 build targets.
+Version 0.1.1 emitted only Rocky9 assets, although those were tested on Ubuntu24.
+Consumers requesting distro-named artifacts now get an actual build on that
+OS, rather than a renamed Rocky9 archive. The five-function C ABI is unchanged.
 
-Both `rocky9-x86_64` and `rocky9-aarch64` packages require glibc **2.34** and run
-on Rocky Linux 9 and Ubuntu 24.04 (also Ubuntu 22.04). We build once per native
-architecture on Rocky9 and test those identical bytes on both required systems.
-CentOS7 is unsupported because the selected Rust/StarRocks toolchains require a
-newer glibc. There is no separate Ubuntu package with a higher glibc requirement.
-The ELF check rejects any GLIBC requirement above 2.34, any RPATH/RUNPATH, and
-any unexpected exported symbol. Only the system `libc`, `libm`, `libgcc_s` and
-platform ELF loader are needed; no extra C++/SSL/shared Arrow runtime is required.
+| Build OS | Architectures | Maximum required glibc | Runtime checks |
+| --- | --- | --- | --- |
+| CentOS 7 | x86_64, aarch64 | 2.17 | CentOS 7, Rocky9, Ubuntu24 |
+| Rocky Linux 9 | x86_64, aarch64 | 2.34 | Rocky9, Ubuntu24 |
+| Ubuntu 24.04 | x86_64, aarch64 | 2.39 | Ubuntu24 |
+
+`platforms.json` is the single source for the CI platform list, pinned images,
+glibc floors and runtime checks. `PACKAGE_PLATFORM` actually selects the Docker
+build environment, package filename and manifest. Each native build must pass
+its Rust tests, ELF checks and C++ reads before any release is published.
+CentOS7 uses the existing `main-20260707` StarRocks toolchain image; Python build
+helpers support its Python 3.6 runtime. CC/CXX and Cargo linkers explicitly use
+the image's GCC rather than the old system `cc`. CentOS7 links Rust code with
+Rust 1.96.1's bundled LLD: its old system ld rejects the version script when
+bundled dependency symbols are hidden. A small dependency-export regression
+checks that combination before building the SDK. No toolchain is rebuilt from source.
+
+Prefer the lower-glibc packages when one archive must run across distributions.
+Ubuntu24 packages require glibc 2.39 and must not be used on Rocky9 or Ubuntu22.
+The ELF check rejects requirements above the selected floor, any RPATH/RUNPATH,
+and unexpected exported symbols. Only system glibc libraries, `libgcc_s` and
+the ELF loader are allowed; no extra C++/SSL/shared Arrow runtime is required.
 Native code uses frame pointers and PIC. Dependency archive symbols are hidden.
 
 After merging, maintainers push `lance-ffi-<version>` on a commit reachable from
-`main`. CI builds and tests that tag, then publishes:
+`main`. CI builds and tests that tag, then publishes each of these for both
+`x86_64` and `aarch64`, with a matching `.sha256` file:
 
-- `lance-ffi-<version>-rocky9-x86_64.tar.gz` and `.sha256`
-- `lance-ffi-<version>-rocky9-aarch64.tar.gz` and `.sha256`
+- `lance-ffi-<version>-centos7-<arch>.tar.gz`
+- `lance-ffi-<version>-rocky9-<arch>.tar.gz`
+- `lance-ffi-<version>-ubuntu24-<arch>.tar.gz`
 
 Each archive has one root directory, `lance/`, with `lib/libstarrocks_lance.so`,
 `include/lance_rs_ffi.h`, relocatable `lib/cmake/StarRocksLance/` configs, a
