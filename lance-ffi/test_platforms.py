@@ -28,8 +28,10 @@ class PlatformTest(unittest.TestCase):
         self.assertIn('Unsupported Lance build platform', result.stderr)
 
     def test_each_os_enforces_its_own_glibc_floor(self):
-        symbols = '\n'.join('0000 T ' + name for name in ['sr_lance_reader_open', 'sr_lance_reader_next',
-                           'sr_lance_reader_close', 'sr_lance_reader_version', 'sr_lance_free_error'])
+        symbols = '\n'.join('0000 T ' + name for name in [
+            'sr_lance_reader_open', 'sr_lance_reader_open_fragments', 'sr_lance_reader_open_with_options',
+            'sr_lance_reader_next',
+            'sr_lance_reader_close', 'sr_lance_reader_version', 'sr_lance_free_error'])
         for os, version, succeeds in [('centos7', '2.17', True), ('centos7', '2.18', False),
                                      ('rocky9', '2.34', True), ('rocky9', '2.39', False),
                                      ('ubuntu24', '2.39', True), ('ubuntu24', '2.40', False)]:

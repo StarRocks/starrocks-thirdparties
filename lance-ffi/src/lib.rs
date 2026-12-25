@@ -14,7 +14,12 @@
 
 //! Lance-only C ABI. Arrow buffers retain their Rust release callbacks after reader close.
 //! Handles are thread-confined; calls on one handle must not overlap.
+mod cache;
+mod options;
 mod storage;
+pub use cache::SrLanceCache;
+use options::ScanOptions;
+pub use options::{SrLanceScanOptions, SrLanceVectorQuery};
 
 // Rust I/O runs on Tokio threads and its buffers are released on BE threads.
 // Keep allocations out of BE's thread-local malloc hooks; charge exported
@@ -22,7 +27,7 @@ mod storage;
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
@@ -149,13 +154,14 @@ unsafe fn boundary(error: *mut *mut c_char, f: impl FnOnce() -> Result<c_int>) -
 async fn open_reader(
     dataset_uri: String,
     version: u64,
+    options: ScanOptions,
     columns: Vec<String>,
     batch_size: usize,
     storage_options: HashMap<String, String>,
 ) -> Result<SrLanceReader> {
     // Each dataset owns its session. Do not cache object stores across credentials.
     let mut builder = DatasetBuilder::from_uri(&dataset_uri)
-        .with_storage_options(storage_options)
+        .with_storage_options(storage_options.clone())
         .with_index_cache_size_bytes(0)
         .with_metadata_cache_size_bytes(8 * 1024 * 1024);
     if version != 0 {
@@ -165,8 +171,40 @@ async fn open_reader(
         .load()
         .await
         .map_err(|_| "Cannot open Lance dataset (check URI, version and credentials)")?;
-    let version = dataset.version().version;
+    let resolved_version = dataset.version().version;
+    if version != 0 && version != resolved_version {
+        return Err("Lance dataset version mismatch");
+    }
+    let dataset = if let Some(cache) = options.cache {
+        cache.wrap(dataset, &dataset_uri, &storage_options)
+    } else {
+        dataset
+    };
     let mut scanner = dataset.scan();
+    let is_vector = options.vector.is_some();
+    if let Some(query) = options.vector {
+        if columns.is_empty() {
+            return Err("Lance vector search requires a projection");
+        }
+        query.apply(&mut scanner)?;
+    }
+    if let Some(ids) = options.fragments.as_deref() {
+        // Look up IDs in the pinned manifest. IDs can have gaps after deletes or
+        // compaction, and the metadata includes each fragment's deletion file.
+        let mut selected = Vec::with_capacity(ids.len());
+        let mut seen = HashSet::new();
+        for &id in ids {
+            if ids.len() > 1 && !seen.insert(id) {
+                return Err("Duplicate Lance fragment ID");
+            }
+            let id = usize::try_from(id).map_err(|_| "Invalid Lance fragment ID")?;
+            let fragment = dataset
+                .get_fragment(id)
+                .ok_or("Lance fragment missing from dataset version")?;
+            selected.push(fragment.metadata().clone());
+        }
+        scanner.with_fragments(selected);
+    }
     if columns.is_empty() {
         scanner
             .empty_project()
@@ -179,14 +217,29 @@ async fn open_reader(
     scanner.batch_size(batch_size);
     scanner.batch_readahead(1);
     scanner.fragment_readahead(1);
-    // Full-dataset scan, including every fragment. Do not push a limit ahead of residual filters.
-    let stream = scanner
-        .try_into_stream()
-        .await
-        .map_err(|_| "Cannot create Lance scan stream")?;
+    // Do not push a limit ahead of residual filters.
+    // Lance can defer filter validation until stream creation. Preserve all
+    // split and projection settings for the unfiltered retry. StarRocks retains
+    // ordinary predicates, but dropping a vector filter would change top-k.
+    let retry = (!is_vector && !options.filter.is_empty()).then(|| scanner.clone());
+    let result = async {
+        if !options.filter.is_empty() {
+            scanner.filter(&options.filter)?;
+        }
+        scanner.try_into_stream().await
+    }
+    .await;
+    let stream = match (result, retry) {
+        (Ok(stream), _) => stream,
+        (Err(_), Some(unfiltered)) => unfiltered
+            .try_into_stream()
+            .await
+            .map_err(|_| "Cannot create Lance scan stream")?,
+        (Err(_), None) => return Err("Cannot create Lance scan stream"),
+    };
     Ok(SrLanceReader {
         stream,
-        version,
+        version: resolved_version,
         exhausted: false,
     })
 }
@@ -209,6 +262,114 @@ pub unsafe extern "C" fn sr_lance_reader_open(
     out_reader: *mut *mut SrLanceReader,
     error: *mut *mut c_char,
 ) -> c_int {
+    open_from_raw(
+        dataset_uri,
+        version,
+        Selection::Full,
+        columns,
+        column_count,
+        batch_size,
+        cloud_type,
+        properties,
+        property_count,
+        cancellation,
+        out_reader,
+        error,
+    )
+}
+
+/// Open a nonempty set of distinct fragments in one pinned snapshot.
+/// # Safety
+/// All buffers, including the aligned fragment ID array, must remain valid
+/// throughout this call. The output pointers must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sr_lance_reader_open_fragments(
+    dataset_uri: SrLanceString,
+    version: u64,
+    fragment_ids: *const u64,
+    fragment_count: usize,
+    columns: *const SrLanceString,
+    column_count: usize,
+    batch_size: i32,
+    cloud_type: i32,
+    properties: *const SrLanceStringPair,
+    property_count: usize,
+    cancellation: SrLanceCancellation,
+    out_reader: *mut *mut SrLanceReader,
+    error: *mut *mut c_char,
+) -> c_int {
+    open_from_raw(
+        dataset_uri,
+        version,
+        Selection::Fragments(fragment_ids, fragment_count),
+        columns,
+        column_count,
+        batch_size,
+        cloud_type,
+        properties,
+        property_count,
+        cancellation,
+        out_reader,
+        error,
+    )
+}
+
+/// Open a scan with an explicit snapshot and optional filter, vector or cache settings.
+/// # Safety
+/// All inputs and nested buffers must remain valid and aligned during open. Cache callbacks
+/// must retain and release a thread-safe context. Both outputs must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn sr_lance_reader_open_with_options(
+    dataset_uri: SrLanceString,
+    version: u64,
+    options: *const SrLanceScanOptions,
+    columns: *const SrLanceString,
+    column_count: usize,
+    batch_size: i32,
+    cloud_type: i32,
+    properties: *const SrLanceStringPair,
+    property_count: usize,
+    cancellation: SrLanceCancellation,
+    out_reader: *mut *mut SrLanceReader,
+    error: *mut *mut c_char,
+) -> c_int {
+    open_from_raw(
+        dataset_uri,
+        version,
+        Selection::Options(options),
+        columns,
+        column_count,
+        batch_size,
+        cloud_type,
+        properties,
+        property_count,
+        cancellation,
+        out_reader,
+        error,
+    )
+}
+
+enum Selection {
+    Full,
+    Fragments(*const u64, usize),
+    Options(*const SrLanceScanOptions),
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn open_from_raw(
+    dataset_uri: SrLanceString,
+    version: u64,
+    selection: Selection,
+    columns: *const SrLanceString,
+    column_count: usize,
+    batch_size: i32,
+    cloud_type: i32,
+    properties: *const SrLanceStringPair,
+    property_count: usize,
+    cancellation: SrLanceCancellation,
+    out_reader: *mut *mut SrLanceReader,
+    error: *mut *mut c_char,
+) -> c_int {
     boundary(error, || {
         if out_reader.is_null() {
             return Err("Missing Lance reader output");
@@ -217,6 +378,19 @@ pub unsafe extern "C" fn sr_lance_reader_open(
         if batch_size <= 0 {
             return Err("Lance batch size must be positive");
         }
+        let options = match selection {
+            Selection::Full => ScanOptions::default(),
+            Selection::Fragments(..) if version == 0 => {
+                return Err("Lance fragment scan requires a pinned version");
+            }
+            _ if version == 0 => return Err("Lance scan options require a pinned version"),
+            Selection::Fragments(_, 0) => return Err("Lance fragment selection is empty"),
+            Selection::Fragments(ids, count) => ScanOptions {
+                fragments: Some(items(ids, count)?.to_vec()),
+                ..Default::default()
+            },
+            Selection::Options(options) => ScanOptions::from_raw(options)?,
+        };
         let dataset_uri = string_from_raw(dataset_uri)?;
         let columns = strings_from_raw(columns, column_count)?;
         let cloud = storage_options_from_raw(properties, property_count)?;
@@ -225,6 +399,7 @@ pub unsafe extern "C" fn sr_lance_reader_open(
             let future = open_reader(
                 dataset_uri,
                 version,
+                options,
                 columns,
                 batch_size as usize,
                 storage_options,

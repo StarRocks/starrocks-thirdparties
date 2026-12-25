@@ -27,6 +27,7 @@ def check(root, build_os):
     symbols = subprocess.check_output(['nm', '-D', '--defined-only', str(library)], universal_newlines=True)
     public = {line.split()[-1] for line in symbols.splitlines() if line.strip()}
     expected = {'sr_lance_reader_open', 'sr_lance_reader_next', 'sr_lance_reader_close',
+                'sr_lance_reader_open_fragments', 'sr_lance_reader_open_with_options',
                 'sr_lance_reader_version', 'sr_lance_free_error'}
     if public != expected:
         raise RuntimeError('Unexpected ABI exports: ' + str(public ^ expected))
