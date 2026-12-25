@@ -28,10 +28,10 @@ a clean build follows exactly the same validation path.
 Lance 12.0.0 / Arrow 58.3.0 dependency graph and is always consumed with `--locked`.
 The Rust 1.96.1 toolchain and StarRocks build/runtime images are digest-pinned in
 `Dockerfile` / `platforms.json`; protoc is checksum-pinned in `ci-protoc.py`.
-Version 0.1.2 restores explicit Ubuntu24 assets and adds CentOS7 build targets.
-Version 0.1.1 emitted only Rocky9 assets, although those were tested on Ubuntu24.
-Consumers requesting distro-named artifacts now get an actual build on that
-OS, rather than a renamed Rocky9 archive. The five-function C ABI is unchanged.
+Version 0.1.3 adds `sr_lance_reader_open_fragments` and the header feature macro
+`SR_LANCE_HAS_FRAGMENT_SCAN`. All five existing C entry points remain available.
+The wrapper uses the upstream Lance SDK without patches. Version 0.1.2 restored
+explicit Ubuntu24 assets and added CentOS7 build targets.
 
 | Build OS | Architectures | Maximum required glibc | Runtime checks |
 | --- | --- | --- | --- |
@@ -75,7 +75,7 @@ referenced releases are immutable; never replace the earlier staging artifacts.
 
 ## Ownership and query semantics
 
-- C strings and property arrays are borrowed only during `sr_lance_reader_open`.
+- Strings, property arrays and fragment IDs are borrowed only during open.
 - The caller owns a successful reader handle; calls on one handle cannot overlap.
 - Each successful `sr_lance_reader_next` transfers Arrow release callbacks to C++.
   Imported buffers can outlive the reader. EOF, pending and errors transfer no buffers.
@@ -91,14 +91,22 @@ referenced releases are immutable; never replace the earlier staging artifacts.
   accounting across Tokio workers. Exported Arrow buffers are charged to the BE
   instance memory tracker until released. SDK-internal caches and temporary I/O
   allocations remain outside the query tracker; this is not a hard memory limit.
-- The dataset version is resolved once at open (or selected through the ABI's
-  explicit version argument) and retained for the entire stream. Callers must pass the version captured with the schema to pin all scans
-  of a dataset within a query. All fragments are read. Fragment scheduling and ANN are future work.
+- `sr_lance_reader_open` reads the full dataset. Version zero resolves the latest
+  snapshot once. Use the version captured with the schema for all readers in a query.
+- `sr_lance_reader_open_fragments` reads a nonempty array of distinct fragment IDs
+  at a positive version. StarRocks assigns disjoint ID sets from that snapshot to
+  workers. For example, two workers can open IDs `[0, 2]` and `[1, 3]` at version 7.
+  Each reader resolves its IDs against the pinned manifest, including deletion
+  files, and passes the selected fragments to the SDK's `Scanner::with_fragments`.
+  IDs need not be consecutive. An empty list, version zero, duplicate ID or ID
+  missing from the selected snapshot fails the open with `SR_LANCE_ERROR`.
+  A failed split must never be retried as a full scan.
 - Projection is pushed down. Predicates and LIMIT remain in StarRocks; pushing a
   limit ahead of residual filtering would change query results.
 
 Rust tests create real multi-fragment datasets and exercise the public ABI,
-snapshot stability, projection, nulls, buffer ownership, cancellation and errors.
+disjoint reads across appends, deletion files, snapshot stability, projection,
+nulls, buffer ownership, cancellation and errors.
 The thirdparty builder also generates a local fixture used by
 `connector_lance_test` to exercise Rust through C++ and StarRocks column conversion.
 
@@ -140,5 +148,5 @@ The open arguments retain version selection, StarRocks cloud properties and
 cancellation; next also returns a pending status. The adapter stays inside
 ConnectorLance rather than depending on HdfsScanner/ParquetScanner. It converts
 each batch slice with strict query error handling and explicit memory accounting.
-Shared credential-bearing sessions, ANN, fragment scheduling and limit pushdown
-are not part of this series.
+StarRocks owns fragment scheduling. Shared credential-bearing sessions, ANN and
+limit pushdown are outside the scope of this wrapper.
