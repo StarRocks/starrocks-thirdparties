@@ -28,7 +28,9 @@ a clean build follows exactly the same validation path.
 Lance 12.0.0 / Arrow 58.3.0 dependency graph and is always consumed with `--locked`.
 The Rust 1.96.1 toolchain and StarRocks build/runtime images are digest-pinned in
 `Dockerfile` / `platforms.json`; protoc is checksum-pinned in `ci-protoc.py`.
-Version 0.1.3 adds `sr_lance_reader_open_fragments` and the header feature macro
+Version 0.1.4 adds `sr_lance_reader_open_with_options` and the header feature
+macro `SR_LANCE_HAS_SCAN_OPTIONS`. Both older open functions remain available.
+Version 0.1.3 added `sr_lance_reader_open_fragments` and the header feature macro
 `SR_LANCE_HAS_FRAGMENT_SCAN`. All five existing C entry points remain available.
 The wrapper uses the upstream Lance SDK without patches. Version 0.1.2 restored
 explicit Ubuntu24 assets and added CentOS7 build targets.
@@ -101,8 +103,23 @@ referenced releases are immutable; never replace the earlier staging artifacts.
   IDs need not be consecutive. An empty list, version zero, duplicate ID or ID
   missing from the selected snapshot fails the open with `SR_LANCE_ERROR`.
   A failed split must never be retried as a full scan.
-- Projection is pushed down. Predicates and LIMIT remain in StarRocks; pushing a
-  limit ahead of residual filtering would change query results.
+- Initialize `SrLanceScanOptions` to zero and set `struct_size` to its size in
+  bytes. The options entry point requires a positive version. Leave fragment
+  IDs null and their count zero to scan a whole snapshot.
+- StarRocks must recheck ordinary filters. If filtered stream creation fails,
+  the wrapper retries once with the same version, fragments and projection
+  without the filter. A read error after streaming starts remains fatal.
+  LIMIT stays in StarRocks to avoid truncating rows before residual filtering.
+- A vector query selects index segment UUIDs instead of fragment IDs. Provide
+  a finite float32 query vector, positive candidate count and distance metric.
+  The caller verifies index coverage, assigns disjoint segments and ranks the
+  projected candidates globally. Vector filters cannot be silently dropped.
+- Optional cache callbacks serve single ranges up to 8 MiB in immutable Lance
+  data files. Opaque binary keys include dataset, snapshot, storage options,
+  object and range. Return true only after filling the whole buffer. A miss
+  reads the original store. Leave `write` null to disable population.
+  Callbacks must be thread-safe and must never throw. Retain and release
+  manage the context independently of reader close, including after cancellation.
 
 Rust tests create real multi-fragment datasets and exercise the public ABI,
 disjoint reads across appends, deletion files, snapshot stability, projection,
@@ -148,5 +165,4 @@ The open arguments retain version selection, StarRocks cloud properties and
 cancellation; next also returns a pending status. The adapter stays inside
 ConnectorLance rather than depending on HdfsScanner/ParquetScanner. It converts
 each batch slice with strict query error handling and explicit memory accounting.
-StarRocks owns fragment scheduling. Shared credential-bearing sessions, ANN and
-limit pushdown are outside the scope of this wrapper.
+StarRocks owns fragment scheduling, index selection and final ranking.

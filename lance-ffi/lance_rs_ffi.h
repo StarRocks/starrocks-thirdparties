@@ -19,6 +19,7 @@
 #include <stdint.h>
 
 #define SR_LANCE_HAS_FRAGMENT_SCAN 1
+#define SR_LANCE_HAS_SCAN_OPTIONS 1
 
 #ifdef __cplusplus
 extern "C" {
@@ -43,6 +44,49 @@ typedef struct SrLanceCancellation {
     bool (*check)(void* context);
     void* context;
 } SrLanceCancellation;
+
+enum { SR_LANCE_L2 = 0, SR_LANCE_COSINE = 1, SR_LANCE_DOT = 2 };
+
+typedef struct SrLanceVectorQuery {
+    SrLanceString column;
+    const float* values;
+    size_t dimension;
+    size_t k;
+    int32_t metric;
+    const SrLanceString* segments; // distinct UUIDs of one logical vector index
+    size_t segment_count;
+    size_t nprobes; // zero leaves the SDK default
+    uint32_t refine_factor; // zero leaves the SDK default
+    bool prefilter;
+} SrLanceVectorQuery;
+
+// The context must support concurrent calls from IO workers. Each retained reference
+// is released when the last wrapped store using it is dropped, possibly after close.
+// No callback may throw. A missing write callback disables cache population.
+typedef struct SrLanceCache {
+    void* context;
+    void (*retain)(void* context);
+    void (*release)(void* context);
+    bool (*read)(void* context, SrLanceString key, uint8_t* out, size_t len);
+    void (*write)(void* context, SrLanceString key, const uint8_t* data, size_t len);
+} SrLanceCache;
+
+typedef struct SrLanceScanOptions {
+    size_t struct_size; // initialize to sizeof(SrLanceScanOptions), zero all unused fields
+    const uint64_t* fragment_ids;
+    size_t fragment_count;
+    SrLanceString filter; // Lance SQL, empty disables filtering
+    const SrLanceVectorQuery* vector_query;
+    const SrLanceCache* cache;
+} SrLanceScanOptions;
+
+// Requires a pinned version. Fragment and vector selections are mutually exclusive.
+// A normal filter is a hint. Callers must always recheck it. Vector filters are mandatory.
+// The SDK returns only requested columns. A vector scan selects candidates for global reranking.
+int sr_lance_reader_open_with_options(SrLanceString dataset_uri, uint64_t version, const SrLanceScanOptions* options,
+                                     const SrLanceString* columns, size_t column_count, int32_t batch_size,
+                                     int32_t cloud_type, const SrLanceStringPair* properties, size_t property_count,
+                                     SrLanceCancellation cancellation, SrLanceReader** out_reader, char** error);
 
 // Input buffers are borrowed during open only. A handle must not be used concurrently.
 // version=0 resolves latest once. All batches of this reader use that immutable version.

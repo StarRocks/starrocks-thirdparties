@@ -34,6 +34,7 @@ int main(int argc, char** argv) {
     SrLanceString uri{argv[1], std::strlen(argv[1])};
     SrLanceString id{"id", 2};
     static_assert(SR_LANCE_HAS_FRAGMENT_SCAN == 1);
+    static_assert(SR_LANCE_HAS_SCAN_OPTIONS == 1);
     SrLanceReader* invalid = nullptr;
     char* invalid_error = nullptr;
     int status = sr_lance_reader_open_fragments(uri, 1, nullptr, 1, &id, 1, 2, 0, nullptr, 0, {nullptr, nullptr},
@@ -46,15 +47,29 @@ int main(int argc, char** argv) {
         const uint64_t* ids;
         int64_t rows;
         int64_t sum;
+        bool filtered = false;
     };
-    const Scan scans[] = {{1, nullptr, 7, 21}, {1, fragments, 3, 11}, {999999, nullptr, 0, 0}};
+    const Scan scans[] = {{1, nullptr, 7, 21}, {1, fragments, 3, 11}, {1, fragments, 2, 9, true},
+                          {999999, nullptr, 0, 0}};
     for (const auto& scan : scans) {
         SrLanceReader* reader = nullptr;
         char* error = nullptr;
-        int result = scan.ids ? sr_lance_reader_open_fragments(uri, scan.version, scan.ids, 2, &id, 1, 2, 0, nullptr,
-                                                               0, {nullptr, nullptr}, &reader, &error)
-                              : sr_lance_reader_open(uri, scan.version, &id, 1, 2, 0, nullptr, 0, {nullptr, nullptr},
-                                                     &reader, &error);
+        int result;
+        if (scan.filtered) {
+            SrLanceScanOptions options{};
+            options.struct_size = sizeof(options);
+            options.fragment_ids = scan.ids;
+            options.fragment_count = 2;
+            options.filter = {"id >= 3", 7};
+            result = sr_lance_reader_open_with_options(uri, scan.version, &options, &id, 1, 2, 0, nullptr, 0,
+                                                       {nullptr, nullptr}, &reader, &error);
+        } else if (scan.ids) {
+            result = sr_lance_reader_open_fragments(uri, scan.version, scan.ids, 2, &id, 1, 2, 0, nullptr, 0,
+                                                    {nullptr, nullptr}, &reader, &error);
+        } else {
+            result = sr_lance_reader_open(uri, scan.version, &id, 1, 2, 0, nullptr, 0, {nullptr, nullptr},
+                                          &reader, &error);
+        }
         if (scan.version == 999999) {
             assert(result == SR_LANCE_ERROR && reader == nullptr && error != nullptr);
             sr_lance_free_error(error);
