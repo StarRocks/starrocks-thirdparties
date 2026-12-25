@@ -50,6 +50,7 @@ a Dockerfile.
 | Directory   | Status                  | Description                                                    | Upstream |
 |-------------|-------------------------|----------------------------------------------------------------|----------|
 | [`lance-ffi`](lance-ffi/) | CentOS7 / Rocky9 / Ubuntu24, native x86_64 / aarch64 | Lance Rust SDK wrapper with a C ABI for the StarRocks Lance connector | [beinan/starrocks-lance-ffi](https://github.com/beinan/starrocks-lance-ffi) |
+| [`paimon-cpp`](paimon-cpp/) | CentOS7 (no Lumina) / Rocky9 (with Lumina), native x86_64 / aarch64 | Apache Paimon C++ native reader/writer and plugin shared libraries for the StarRocks Paimon connector | [apache/paimon-cpp](https://github.com/apache/paimon-cpp) |
 
 ## Platform policy
 
