@@ -23,7 +23,7 @@ SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
 # Install native distro build prerequisites on rocky9 (including cmake and
 # ninja-build from crb, omitting curl to avoid conflicting with curl-minimal).
-# On centos7 (official manylinux2014), devtoolset-10 GCC 10.2.1, cmake, ninja,
+# On centos7 (official manylinux2014), devtoolset-10 GCC 10.2.1, cmake, make,
 # and binutils are already preinstalled; ensure python3 is on PATH.
 RUN if [ "$PAIMON_BUILD_OS" = rocky9 ]; then \
         dnf -y --enablerepo=crb install --setopt=install_weak_deps=0 \
@@ -32,7 +32,7 @@ RUN if [ "$PAIMON_BUILD_OS" = rocky9 ]; then \
         dnf clean all; \
     elif [ "$PAIMON_BUILD_OS" = centos7 ]; then \
         if ! command -v python3 >/dev/null 2>&1; then \
-            py=$(ls -d /opt/python/cp3*/bin/python3 2>/dev/null | sort -V | tail -n 1); \
+            py=$(ls -d /opt/python/cp3*[0-9]/bin/python3 2>/dev/null | sort -V | tail -n 1); \
             test -n "$py"; \
             ln -sf "$py" /usr/local/bin/python3; \
         fi; \
@@ -40,7 +40,7 @@ RUN if [ "$PAIMON_BUILD_OS" = rocky9 ]; then \
         echo "Unsupported PAIMON_BUILD_OS: $PAIMON_BUILD_OS" >&2; \
         exit 1; \
     fi && \
-    cmake --version && ninja --version
+    cmake --version && (ninja --version || make --version)
 
 WORKDIR /src
 COPY platforms.json build.py /src/
