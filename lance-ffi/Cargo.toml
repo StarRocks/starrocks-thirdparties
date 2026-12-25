@@ -1,6 +1,6 @@
 [package]
 name = "starrocks-lance"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 rust-version = "1.96.1"
 license = "Apache-2.0"
@@ -23,7 +23,7 @@ arrow-schema = { version = "=58.3.0", features = ["ffi"] }
 futures = "0.3"
 mimalloc = { version = "0.1", default-features = false }
 lance = { version = "=12.0.0", default-features = false, features = ["aws", "azure", "gcp"] }
-tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 url = "2"
 
 [dev-dependencies]

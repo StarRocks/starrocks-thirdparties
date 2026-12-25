@@ -20,6 +20,8 @@
 
 #define SR_LANCE_HAS_FRAGMENT_SCAN 1
 #define SR_LANCE_HAS_SCAN_OPTIONS 1
+#define SR_LANCE_HAS_READER_OPTIONS 1
+#define SR_LANCE_HAS_TAKE_ROWS 1
 
 #ifdef __cplusplus
 extern "C" {
@@ -79,6 +81,34 @@ typedef struct SrLanceScanOptions {
     const SrLanceVectorQuery* vector_query;
     const SrLanceCache* cache;
 } SrLanceScanOptions;
+
+enum {
+    SR_LANCE_DATASET_BYPASS = 0, SR_LANCE_DATASET_MISS = 1, SR_LANCE_DATASET_HIT = 2, SR_LANCE_DATASET_WAIT = 3
+};
+
+// Zero initialize both option structs and set both struct sizes. A nonzero
+// limit requires all filtering to be completed by the reader before limiting.
+typedef struct SrLanceReaderOptions {
+    size_t struct_size;
+    SrLanceScanOptions scan;
+    uint64_t limit;
+    uint32_t dataset_cache_max_entries; // zero disables dataset reuse
+    uint32_t dataset_cache_ttl_seconds; // zero disables dataset reuse
+    int32_t* dataset_cache_status; // optional output, written during open
+} SrLanceReaderOptions;
+
+int sr_lance_reader_open_with_reader_options(SrLanceString dataset_uri, uint64_t version,
+                                            const SrLanceReaderOptions* options, const SrLanceString* columns,
+                                            size_t column_count, int32_t batch_size, int32_t cloud_type,
+                                            const SrLanceStringPair* properties, size_t property_count,
+                                            SrLanceCancellation cancellation, SrLanceReader** out_reader, char** error);
+
+// Fetch pinned rows in input order, including duplicates. The caller must
+// release both Arrow outputs on success. Missing or deleted rows fail the call.
+int sr_lance_take_rows(SrLanceString dataset_uri, uint64_t version, const uint64_t* row_ids, size_t row_count,
+                       const SrLanceString* columns, size_t column_count, int32_t cloud_type,
+                       const SrLanceStringPair* properties, size_t property_count, SrLanceCancellation cancellation,
+                       struct ArrowArray* out_array, struct ArrowSchema* out_schema, char** error);
 
 // Requires a pinned version. Fragment and vector selections are mutually exclusive.
 // A normal filter is a hint. Callers must always recheck it. Vector filters are mandatory.

@@ -45,6 +45,8 @@ pub struct SrLanceScanOptions {
 
 #[derive(Default)]
 pub(crate) struct ScanOptions {
+    pub limit: Option<i64>,
+    pub dataset_cache: crate::datasets::Policy,
     pub fragments: Option<Vec<u64>>,
     pub filter: String,
     pub vector: Option<VectorQuery>,
@@ -77,6 +79,7 @@ impl ScanOptions {
             filter: string_from_raw(raw.filter)?,
             vector,
             cache: cache::Cache::acquire(raw.cache)?,
+            ..Default::default()
         })
     }
 }

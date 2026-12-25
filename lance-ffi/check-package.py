@@ -28,6 +28,7 @@ def check(root, build_os):
     public = {line.split()[-1] for line in symbols.splitlines() if line.strip()}
     expected = {'sr_lance_reader_open', 'sr_lance_reader_next', 'sr_lance_reader_close',
                 'sr_lance_reader_open_fragments', 'sr_lance_reader_open_with_options',
+                'sr_lance_reader_open_with_reader_options', 'sr_lance_take_rows',
                 'sr_lance_reader_version', 'sr_lance_free_error'}
     if public != expected:
         raise RuntimeError('Unexpected ABI exports: ' + str(public ^ expected))

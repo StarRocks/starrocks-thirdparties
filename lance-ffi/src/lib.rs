@@ -15,8 +15,10 @@
 //! Lance-only C ABI. Arrow buffers retain their Rust release callbacks after reader close.
 //! Handles are thread-confined; calls on one handle must not overlap.
 mod cache;
+mod datasets;
 mod options;
 mod storage;
+mod take;
 pub use cache::SrLanceCache;
 use options::ScanOptions;
 pub use options::{SrLanceScanOptions, SrLanceVectorQuery};
@@ -75,6 +77,17 @@ pub struct SrLanceReader {
     stream: DatasetRecordBatchStream,
     version: u64,
     exhausted: bool,
+    dataset_cache_status: i32,
+}
+
+#[repr(C)]
+pub struct SrLanceReaderOptions {
+    pub struct_size: usize,
+    pub scan: SrLanceScanOptions,
+    pub limit: u64,
+    pub dataset_cache_max_entries: u32,
+    pub dataset_cache_ttl_seconds: u32,
+    pub dataset_cache_status: *mut i32,
 }
 
 fn runtime() -> Result<&'static Runtime> {
@@ -151,16 +164,12 @@ unsafe fn boundary(error: *mut *mut c_char, f: impl FnOnce() -> Result<c_int>) -
     }
 }
 
-async fn open_reader(
-    dataset_uri: String,
+async fn load_snapshot(
+    dataset_uri: &str,
     version: u64,
-    options: ScanOptions,
-    columns: Vec<String>,
-    batch_size: usize,
-    storage_options: HashMap<String, String>,
-) -> Result<SrLanceReader> {
-    // Each dataset owns its session. Do not cache object stores across credentials.
-    let mut builder = DatasetBuilder::from_uri(&dataset_uri)
+    storage_options: &HashMap<String, String>,
+) -> Result<lance::Dataset> {
+    let mut builder = DatasetBuilder::from_uri(dataset_uri)
         .with_storage_options(storage_options.clone())
         .with_index_cache_size_bytes(0)
         .with_metadata_cache_size_bytes(8 * 1024 * 1024);
@@ -175,6 +184,26 @@ async fn open_reader(
     if version != 0 && version != resolved_version {
         return Err("Lance dataset version mismatch");
     }
+    Ok(dataset)
+}
+
+async fn open_reader(
+    dataset_uri: String,
+    version: u64,
+    options: ScanOptions,
+    columns: Vec<String>,
+    batch_size: usize,
+    storage_options: HashMap<String, String>,
+) -> Result<SrLanceReader> {
+    // Store only a plain dataset. Install query-local cache callbacks on its clone.
+    let (dataset, dataset_cache_status) = datasets::open(
+        &dataset_uri,
+        version,
+        &storage_options,
+        options.dataset_cache,
+    )
+    .await?;
+    let resolved_version = dataset.version().version;
     let dataset = if let Some(cache) = options.cache {
         cache.wrap(dataset, &dataset_uri, &storage_options)
     } else {
@@ -217,11 +246,16 @@ async fn open_reader(
     scanner.batch_size(batch_size);
     scanner.batch_readahead(1);
     scanner.fragment_readahead(1);
-    // Do not push a limit ahead of residual filters.
+    if let Some(limit) = options.limit {
+        scanner
+            .limit(Some(limit), None)
+            .map_err(|_| "Invalid Lance limit")?;
+    }
     // Lance can defer filter validation until stream creation. Preserve all
     // split and projection settings for the unfiltered retry. StarRocks retains
     // ordinary predicates, but dropping a vector filter would change top-k.
-    let retry = (!is_vector && !options.filter.is_empty()).then(|| scanner.clone());
+    let retry = (!is_vector && options.limit.is_none() && !options.filter.is_empty())
+        .then(|| scanner.clone());
     let result = async {
         if !options.filter.is_empty() {
             scanner.filter(&options.filter)?;
@@ -241,6 +275,7 @@ async fn open_reader(
         stream,
         version: resolved_version,
         exhausted: false,
+        dataset_cache_status,
     })
 }
 
@@ -349,10 +384,46 @@ pub unsafe extern "C" fn sr_lance_reader_open_with_options(
     )
 }
 
+/// Open an explicitly pinned scan with a safe row limit or bounded dataset reuse.
+/// # Safety
+/// Same requirements as sr_lance_reader_open_with_options. The optional cache status
+/// output is borrowed only during open and must be writable if non-null.
+#[no_mangle]
+pub unsafe extern "C" fn sr_lance_reader_open_with_reader_options(
+    dataset_uri: SrLanceString,
+    version: u64,
+    options: *const SrLanceReaderOptions,
+    columns: *const SrLanceString,
+    column_count: usize,
+    batch_size: i32,
+    cloud_type: i32,
+    properties: *const SrLanceStringPair,
+    property_count: usize,
+    cancellation: SrLanceCancellation,
+    out_reader: *mut *mut SrLanceReader,
+    error: *mut *mut c_char,
+) -> c_int {
+    open_from_raw(
+        dataset_uri,
+        version,
+        Selection::Reader(options),
+        columns,
+        column_count,
+        batch_size,
+        cloud_type,
+        properties,
+        property_count,
+        cancellation,
+        out_reader,
+        error,
+    )
+}
+
 enum Selection {
     Full,
     Fragments(*const u64, usize),
     Options(*const SrLanceScanOptions),
+    Reader(*const SrLanceReaderOptions),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -378,6 +449,7 @@ unsafe fn open_from_raw(
         if batch_size <= 0 {
             return Err("Lance batch size must be positive");
         }
+        let mut cache_status: *mut i32 = ptr::null_mut();
         let options = match selection {
             Selection::Full => ScanOptions::default(),
             _ if version == 0 => return Err("Lance scan options require a pinned version"),
@@ -387,6 +459,28 @@ unsafe fn open_from_raw(
                 ..Default::default()
             },
             Selection::Options(options) => ScanOptions::from_raw(options)?,
+            Selection::Reader(raw) => {
+                if raw.is_null()
+                    || (*raw).struct_size != std::mem::size_of::<SrLanceReaderOptions>()
+                {
+                    return Err("Invalid Lance reader options size");
+                }
+                let raw = &*raw;
+                let mut options = ScanOptions::from_raw(&raw.scan)?;
+                if raw.limit != 0 {
+                    if options.vector.is_some() {
+                        return Err("Cannot combine Lance scan limit and vector search");
+                    }
+                    options.limit =
+                        Some(i64::try_from(raw.limit).map_err(|_| "Invalid Lance scan limit")?);
+                }
+                options.dataset_cache = datasets::Policy {
+                    capacity: raw.dataset_cache_max_entries,
+                    ttl: raw.dataset_cache_ttl_seconds,
+                };
+                cache_status = raw.dataset_cache_status;
+                options
+            }
         };
         let dataset_uri = string_from_raw(dataset_uri)?;
         let columns = strings_from_raw(columns, column_count)?;
@@ -417,6 +511,9 @@ unsafe fn open_from_raw(
                 }
             }
         })?;
+        if !cache_status.is_null() {
+            *cache_status = reader.dataset_cache_status;
+        }
         *out_reader = Box::into_raw(Box::new(reader));
         Ok(SR_LANCE_NEXT_BATCH)
     })

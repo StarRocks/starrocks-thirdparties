@@ -35,6 +35,8 @@ int main(int argc, char** argv) {
     SrLanceString id{"id", 2};
     static_assert(SR_LANCE_HAS_FRAGMENT_SCAN == 1);
     static_assert(SR_LANCE_HAS_SCAN_OPTIONS == 1);
+    static_assert(SR_LANCE_HAS_READER_OPTIONS == 1);
+    static_assert(SR_LANCE_HAS_TAKE_ROWS == 1);
     SrLanceReader* invalid = nullptr;
     char* invalid_error = nullptr;
     int status = sr_lance_reader_open_fragments(uri, 1, nullptr, 1, &id, 1, 2, 0, nullptr, 0, {nullptr, nullptr},
@@ -48,14 +50,30 @@ int main(int argc, char** argv) {
         int64_t rows;
         int64_t sum;
         bool filtered = false;
+        uint64_t limit = 0;
     };
     const Scan scans[] = {{1, nullptr, 7, 21}, {1, fragments, 3, 11}, {1, fragments, 2, 9, true},
-                          {999999, nullptr, 0, 0}};
+                          {1, fragments, 1, 3, true, 1}, {999999, nullptr, 0, 0}};
     for (const auto& scan : scans) {
         SrLanceReader* reader = nullptr;
         char* error = nullptr;
         int result;
-        if (scan.filtered) {
+        if (scan.limit) {
+            int32_t state = -1;
+            SrLanceReaderOptions options{};
+            options.struct_size = sizeof(options);
+            options.scan.struct_size = sizeof(options.scan);
+            options.scan.fragment_ids = scan.ids;
+            options.scan.fragment_count = 1;
+            options.scan.filter = {"id >= 3", 7};
+            options.limit = scan.limit;
+            options.dataset_cache_max_entries = 4;
+            options.dataset_cache_ttl_seconds = 60;
+            options.dataset_cache_status = &state;
+            result = sr_lance_reader_open_with_reader_options(uri, scan.version, &options, &id, 1, 2, 0, nullptr,
+                                                              0, {nullptr, nullptr}, &reader, &error);
+            assert(state == SR_LANCE_DATASET_MISS);
+        } else if (scan.filtered) {
             SrLanceScanOptions options{};
             options.struct_size = sizeof(options);
             options.fragment_ids = scan.ids;

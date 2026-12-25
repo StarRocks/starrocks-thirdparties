@@ -233,6 +233,70 @@ unsafe fn read_options(
 }
 
 #[test]
+fn pinned_reader_options_preserve_limit_and_dataset_isolation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pinned.lance");
+    let uri = path.to_str().unwrap();
+    write(uri, (0..8).collect(), WriteMode::Create);
+    let read = |version, ttl, limit, filter: &str| unsafe {
+        let mut state = -1;
+        let fragment = 1u64;
+        let options = SrLanceReaderOptions {
+            struct_size: std::mem::size_of::<SrLanceReaderOptions>(),
+            scan: SrLanceScanOptions {
+                fragment_ids: &fragment,
+                fragment_count: 1,
+                filter: view(filter),
+                ..scan_options()
+            },
+            limit,
+            dataset_cache_max_entries: 8,
+            dataset_cache_ttl_seconds: ttl,
+            dataset_cache_status: &mut state,
+        };
+        let mut reader = ptr::null_mut();
+        let mut error = ptr::null_mut();
+        let result = sr_lance_reader_open_with_reader_options(
+            view(uri),
+            version,
+            &options,
+            &view("id"),
+            1,
+            8,
+            0,
+            ptr::null(),
+            0,
+            SrLanceCancellation {
+                check: None,
+                context: ptr::null_mut(),
+            },
+            &mut reader,
+            &mut error,
+        );
+        if result == SR_LANCE_ERROR {
+            assert!(reader.is_null());
+            assert!(!error.is_null());
+            sr_lance_free_error(error);
+            return None;
+        }
+        assert_eq!(result, SR_LANCE_NEXT_BATCH);
+        let ids = sorted_ids(&batches(reader));
+        sr_lance_reader_close(reader);
+        Some((ids, state))
+    };
+    assert_eq!(read(1, 0, 0, ""), Some((vec![2, 3], datasets::BYPASS)));
+    assert_eq!(read(1, 60, 1, "id > 2"), Some((vec![3], datasets::MISS)));
+    assert_eq!(read(1, 60, 1, ""), Some((vec![2], datasets::HIT)));
+    assert!(read(1, 60, 1, "id = (").is_none());
+    assert!(read(1, 60, u64::MAX, "").is_none());
+    assert!(read(0, 60, 1, "").is_none());
+    assert!(read(2, 60, 1, "").is_none());
+    write(uri, vec![8, 9], WriteMode::Append);
+    assert_eq!(read(2, 60, 0, ""), Some((vec![2, 3], datasets::MISS)));
+    assert_eq!(read(1, 60, 0, ""), Some((vec![2, 3], datasets::HIT)));
+}
+
+#[test]
 fn scan_options_filter_only_the_selected_fragments() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("filters.lance");
