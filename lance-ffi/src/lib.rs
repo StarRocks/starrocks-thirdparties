@@ -380,6 +380,9 @@ unsafe fn open_from_raw(
         }
         let options = match selection {
             Selection::Full => ScanOptions::default(),
+            Selection::Fragments(..) if version == 0 => {
+                return Err("Lance fragment scan requires a pinned version");
+            }
             _ if version == 0 => return Err("Lance scan options require a pinned version"),
             Selection::Fragments(_, 0) => return Err("Lance fragment selection is empty"),
             Selection::Fragments(ids, count) => ScanOptions {
