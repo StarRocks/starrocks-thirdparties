@@ -28,10 +28,15 @@ a clean build follows exactly the same validation path.
 Lance 12.0.0 / Arrow 58.3.0 dependency graph and is always consumed with `--locked`.
 The Rust 1.96.1 toolchain and StarRocks build/runtime images are digest-pinned in
 `Dockerfile` / `platforms.json`; protoc is checksum-pinned in `ci-protoc.py`.
-Version 0.1.2 restores explicit Ubuntu24 assets and adds CentOS7 build targets.
-Version 0.1.1 emitted only Rocky9 assets, although those were tested on Ubuntu24.
-Consumers requesting distro-named artifacts now get an actual build on that
-OS, rather than a renamed Rocky9 archive. The five-function C ABI is unchanged.
+Version 0.1.5 adds `sr_lance_reader_open_with_reader_options` and
+`sr_lance_take_rows`. Check `SR_LANCE_HAS_READER_OPTIONS` and
+`SR_LANCE_HAS_TAKE_ROWS` respectively. Previous open functions retain their ABI.
+Version 0.1.4 added `sr_lance_reader_open_with_options` and the header feature
+macro `SR_LANCE_HAS_SCAN_OPTIONS`. Both older open functions remain available.
+Version 0.1.3 added `sr_lance_reader_open_fragments` and the header feature macro
+`SR_LANCE_HAS_FRAGMENT_SCAN`. All five existing C entry points remain available.
+The wrapper uses the upstream Lance SDK without patches. Version 0.1.2 restored
+explicit Ubuntu24 assets and added CentOS7 build targets.
 
 | Build OS | Architectures | Maximum required glibc | Runtime checks |
 | --- | --- | --- | --- |
@@ -75,7 +80,7 @@ referenced releases are immutable; never replace the earlier staging artifacts.
 
 ## Ownership and query semantics
 
-- C strings and property arrays are borrowed only during `sr_lance_reader_open`.
+- Strings, property arrays and fragment IDs are borrowed only during open.
 - The caller owns a successful reader handle; calls on one handle cannot overlap.
 - Each successful `sr_lance_reader_next` transfers Arrow release callbacks to C++.
   Imported buffers can outlive the reader. EOF, pending and errors transfer no buffers.
@@ -85,20 +90,67 @@ referenced releases are immutable; never replace the earlier staging artifacts.
   while pending and respects the BE query timeout through that callback.
 - Rust unwinds are caught at fallible FFI boundaries. SDK error strings are not
   returned because they may contain credentials or signed URLs.
-- Sessions and credential-bearing object stores are private to each reader.
-  Only the bounded Tokio runtime is shared. Readahead is limited to one batch and
+- By default each reader opens its own session and object store.
+  The bounded Tokio runtime is shared. Readahead is limited to one batch and
   one fragment. Rust uses a private allocator to avoid BE thread-local allocator
   accounting across Tokio workers. Exported Arrow buffers are charged to the BE
   instance memory tracker until released. SDK-internal caches and temporary I/O
   allocations remain outside the query tracker; this is not a hard memory limit.
-- The dataset version is resolved once at open (or selected through the ABI's
-  explicit version argument) and retained for the entire stream. Callers must pass the version captured with the schema to pin all scans
-  of a dataset within a query. All fragments are read. Fragment scheduling and ANN are future work.
-- Projection is pushed down. Predicates and LIMIT remain in StarRocks; pushing a
-  limit ahead of residual filtering would change query results.
+- `sr_lance_reader_open` reads the full dataset. Version zero resolves the latest
+  snapshot once. Use the version captured with the schema for all readers in a query.
+- `sr_lance_reader_open_fragments` reads a nonempty array of distinct fragment IDs
+  at a positive version. StarRocks assigns disjoint ID sets from that snapshot to
+  workers. For example, two workers can open IDs `[0, 2]` and `[1, 3]` at version 7.
+  Each reader resolves its IDs against the pinned manifest, including deletion
+  files, and passes the selected fragments to the SDK's `Scanner::with_fragments`.
+  IDs need not be consecutive. An empty list, version zero, duplicate ID or ID
+  missing from the selected snapshot fails the open with `SR_LANCE_ERROR`.
+  A failed split must never be retried as a full scan.
+- Initialize `SrLanceScanOptions` to zero and set `struct_size` to its size in
+  bytes. The options entry point requires a positive version. Leave fragment
+  IDs null and their count zero to scan a whole snapshot.
+- StarRocks must recheck ordinary filters. If filtered stream creation fails,
+  the wrapper retries once with the same version, fragments and projection
+  without the filter. A read error after streaming starts remains fatal.
+  Only the extended reader entry point can request an explicit row limit.
+- A vector query selects index segment UUIDs instead of fragment IDs. Provide
+  a finite float32 query vector, positive candidate count and distance metric.
+  The caller verifies index coverage, assigns disjoint segments and ranks the
+  projected candidates globally. Vector filters cannot be silently dropped.
+- Optional cache callbacks serve single ranges up to 8 MiB in immutable Lance
+  data files. Opaque binary keys include dataset, snapshot, storage options,
+  object and range. Return true only after filling the whole buffer. A miss
+  reads the original store. Leave `write` null to disable population.
+  Callbacks must be thread-safe and must never throw. Retain and release
+  manage the context independently of reader close, including after cancellation.
+
+### Reader options and deferred columns
+
+Zero-initialize `SrLanceReaderOptions`, then set both `struct_size` and
+`scan.struct_size` to the corresponding structure sizes. Use a positive
+snapshot version. The embedded scan has the same projection and fragment
+contract as in 0.1.4.
+
+- Leave `limit` zero if any residual or runtime filter can remove rows.
+  A positive limit applies after a successful SDK filter and cannot be
+  combined with vector search. Filter errors fail a limited scan.
+- Set both dataset cache capacity and TTL to positive values to opt into
+  process-local reuse. Use a consistent policy across all readers on the
+  same worker. Keys cover the exact URI, version and normalized storage
+  options including credentials. Expiry is measured from the initial load
+  attempt and checked on access. Use a TTL below version retention and avoid
+  replacing a dataset in place with another dataset using the same version.
+  Outstanding readers survive eviction. Concurrent opens of the same slot
+  share one load. Each scan gets a fresh scanner and its own range callbacks.
+  The optional status reports a bypass, load, hit or wait at open time.
+- To fetch deferred columns, project `_rowid` during the first scan and pass
+  those unsigned 64-bit IDs to `sr_lance_take_rows` with the original URI and
+  version. The caller owns both returned Arrow release callbacks. A short
+  result fails the lookup. The lookup opens its own session.
 
 Rust tests create real multi-fragment datasets and exercise the public ABI,
-snapshot stability, projection, nulls, buffer ownership, cancellation and errors.
+disjoint reads across appends, deletion files, snapshot stability, projection,
+nulls, buffer ownership, cancellation and errors.
 The thirdparty builder also generates a local fixture used by
 `connector_lance_test` to exercise Rust through C++ and StarRocks column conversion.
 
@@ -140,5 +192,4 @@ The open arguments retain version selection, StarRocks cloud properties and
 cancellation; next also returns a pending status. The adapter stays inside
 ConnectorLance rather than depending on HdfsScanner/ParquetScanner. It converts
 each batch slice with strict query error handling and explicit memory accounting.
-Shared credential-bearing sessions, ANN, fragment scheduling and limit pushdown
-are not part of this series.
+StarRocks owns fragment scheduling, index selection and final ranking.

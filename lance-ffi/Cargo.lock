@@ -5786,17 +5786,25 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "starrocks-lance"
-version = "0.1.2"
+version = "0.1.5"
 dependencies = [
  "arrow-array",
  "arrow-cast",
  "arrow-schema",
+ "async-trait",
+ "blake3",
+ "bytes",
  "futures",
  "lance",
+ "lance-index",
+ "lance-io",
+ "lance-linalg",
  "mimalloc",
+ "object_store 0.14.2",
  "tempfile",
  "tokio",
  "url",
+ "uuid",
 ]
 
 [[package]]
