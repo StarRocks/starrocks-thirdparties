@@ -86,8 +86,8 @@ def _create_fake_package(root, enable_lumina, extra_files=None, cmake_content=No
             path.write_bytes(content)
 
 
-def _mock_elf_outputs(enable_lumina, glibc="2.17", glibcxx="3.4.19", cxxabi="1.3.7",
-                      override_by_lib=None):
+def _mock_elf_outputs(enable_lumina, static_libstdcxx=False, glibc="2.17",
+                      glibcxx="3.4.19", cxxabi="1.3.7", override_by_lib=None):
     """Build deterministic subprocess.check_output responses for check-package.py."""
     overrides = override_by_lib or {}
     responses = []
@@ -95,40 +95,53 @@ def _mock_elf_outputs(enable_lumina, glibc="2.17", glibcxx="3.4.19", cxxabi="1.3
         lib_ovr = overrides.get(lib_name, {})
         if lib_name == "libpaimon.so":
             needed_lines = [
-                " 0x0000000000000001 (NEEDED) Shared library: [libstdc++.so.6]",
                 " 0x0000000000000001 (NEEDED) Shared library: [libm.so.6]",
                 " 0x0000000000000001 (NEEDED) Shared library: [libgcc_s.so.1]",
                 " 0x0000000000000001 (NEEDED) Shared library: [libc.so.6]",
                 " 0x000000000000001d (RUNPATH) Library runpath: [$ORIGIN]",
             ]
-            nm_out = "0000000000001000 T _ZN6paimon6Status2OKEv\n0000000000000000 A Base\n"
+            if not static_libstdcxx:
+                needed_lines.insert(
+                    0, " 0x0000000000000001 (NEEDED) Shared library: [libstdc++.so.6]"
+                )
+            nm_out = (
+                "0000000000001000 T _ZN6paimon6Status2OKEv\n"
+                "0000000000001200 T _ZN6paimon17FileSystemFactory3GetERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_RKSt3mapIS4_S4_St4lessIS4_ESaISt4pairIS5_S4_EEE\n"
+                "0000000000000000 A Base\n"
+            )
         elif lib_name == "liblumina.so":
             needed_lines = [
-                " 0x0000000000000001 (NEEDED) Shared library: [libstdc++.so.6]",
                 " 0x0000000000000001 (NEEDED) Shared library: [libm.so.6]",
                 " 0x0000000000000001 (NEEDED) Shared library: [libgcc_s.so.1]",
                 " 0x0000000000000001 (NEEDED) Shared library: [libc.so.6]",
                 " 0x000000000000001d (RUNPATH) Library runpath: [$ORIGIN]",
             ]
+            if not static_libstdcxx:
+                needed_lines.insert(
+                    0, " 0x0000000000000001 (NEEDED) Shared library: [libstdc++.so.6]"
+                )
             nm_out = "0000000000001000 T _ZN6lumina6Engine4OpenEv\n"
         else:
             needed_lines = [
                 " 0x0000000000000001 (NEEDED) Shared library: [libpaimon.so]",
-                " 0x0000000000000001 (NEEDED) Shared library: [libstdc++.so.6]",
                 " 0x0000000000000001 (NEEDED) Shared library: [libc.so.6]",
                 " 0x000000000000001d (RUNPATH) Library runpath: [$ORIGIN]",
             ]
+            if not static_libstdcxx:
+                needed_lines.insert(
+                    1, " 0x0000000000000001 (NEEDED) Shared library: [libstdc++.so.6]"
+                )
             if lib_name == "libpaimon_lumina_index.so":
                 needed_lines.insert(1, " 0x0000000000000001 (NEEDED) Shared library: [liblumina.so]")
             nm_out = "0000000000001000 T _ZN6paimon12PluginHelper4InitEv\n"
 
         dynamic_out = lib_ovr.get("dynamic", "\n".join(needed_lines) + "\n")
-        version_out = lib_ovr.get(
-            "version",
-            "Name: GLIBC_{}  Name: GLIBCXX_{}  Name: CXXABI_{}\n".format(
-                glibc, glibcxx, cxxabi
-            ),
-        )
+        version_parts = ["Name: GLIBC_{}".format(glibc)]
+        if glibcxx is not None:
+            version_parts.append("Name: GLIBCXX_{}".format(glibcxx))
+        if cxxabi is not None:
+            version_parts.append("Name: CXXABI_{}".format(cxxabi))
+        version_out = lib_ovr.get("version", "  ".join(version_parts) + "\n")
         symbols_out = lib_ovr.get("symbols", nm_out)
         responses.extend([dynamic_out, version_out, symbols_out])
     return responses
@@ -172,23 +185,24 @@ class PlatformsAndMetadataTest(unittest.TestCase):
         image_re = re.compile(r"^[^:@]+:[^:@]+@sha256:[0-9a-f]{64}$")
 
         self.assertRegex(config["source"]["sha256"], sha256_re)
+        self.assertNotIn("fallback_urls", config["source"])
 
-        for runtime_name, arch_map in config["runtime_images"].items():
-            for arch in ("x86_64", "aarch64"):
-                ref = arch_map[arch]
-                self.assertRegex(ref, image_re, runtime_name + "-" + arch)
-                self.assertNotIn(":latest@", ref)
+        for distro, plat in config["platforms"].items():
+            ref = plat["image"]
+            self.assertRegex(ref, image_re, distro)
+            self.assertNotIn(":latest@", ref)
+            for runtime in plat.get("runtimes", []):
+                self.assertIn(runtime, config["platforms"])
 
-        for build_os, plat in config["platforms"].items():
-            for arch in plat["arches"]:
-                ref = plat["build_images"][arch]
-                self.assertRegex(ref, image_re, build_os + "-" + arch)
-                self.assertNotIn(":latest@", ref)
-            for runtime in plat["runtimes"]:
-                self.assertIn(runtime, config["runtime_images"])
-
+        self.assertIn("runtimes", config["platforms"]["centos7"])
+        self.assertIn("runtimes", config["platforms"]["rocky9"])
+        self.assertNotIn("runtimes", config["platforms"]["ubuntu24"])
         self.assertFalse(config["platforms"]["centos7"]["enable_lumina"])
+        self.assertTrue(config["platforms"]["centos7"]["static_libstdcxx"])
+        self.assertIsNone(config["platforms"]["centos7"].get("glibcxx_floor"))
+        self.assertIsNone(config["platforms"]["centos7"].get("cxxabi_floor"))
         self.assertTrue(config["platforms"]["rocky9"]["enable_lumina"])
+        self.assertFalse(config["platforms"]["rocky9"]["static_libstdcxx"])
 
 
 class BuildPyTest(unittest.TestCase):
@@ -232,7 +246,6 @@ class BuildPyTest(unittest.TestCase):
                 "source": {
                     "filename": "apache-paimon-cpp-0.4.0-src.tgz",
                     "url": "https://example.com/apache-paimon-cpp-0.4.0-src.tgz",
-                    "fallback_urls": [],
                     "sha256": hashlib.sha256(raw).hexdigest(),
                 }
             }
@@ -272,9 +285,12 @@ class BuildPyTest(unittest.TestCase):
         self.assertIn("-fPIC", cleaned["CXXFLAGS"])
 
     def test_cmake_configure_args_for_centos7_and_rocky9(self):
-        centos_args = builder.cmake_configure_args("/src", "/bld", "/stage", enable_lumina=False)
+        centos_args = builder.cmake_configure_args(
+            "/src", "/bld", "/stage", enable_lumina=False, static_libstdcxx=True
+        )
         rocky_args = builder.cmake_configure_args(
-            "/src", "/bld", "/stage", enable_lumina=True, generator="Unix Makefiles"
+            "/src", "/bld", "/stage", enable_lumina=True, static_libstdcxx=False,
+            generator="Unix Makefiles",
         )
         for required in (
             "-DPAIMON_BUILD_TESTS=OFF",
@@ -295,6 +311,8 @@ class BuildPyTest(unittest.TestCase):
         self.assertIn("Unix Makefiles", rocky_args)
         self.assertIn("-DPAIMON_ENABLE_LUMINA=OFF", centos_args)
         self.assertIn("-DPAIMON_ENABLE_LUMINA=ON", rocky_args)
+        self.assertIn("-DCMAKE_SHARED_LINKER_FLAGS=-static-libstdc++", centos_args)
+        self.assertNotIn("-DCMAKE_SHARED_LINKER_FLAGS=-static-libstdc++", rocky_args)
 
     def test_install_preserves_unowned_prefix_and_restores_on_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -393,37 +411,50 @@ class BuildPyTest(unittest.TestCase):
 class CheckPackageTest(unittest.TestCase):
     def test_valid_centos7_and_rocky9_packages_pass(self):
         cases = [
-            ("centos7", False, "2.17", "3.4.19", "1.3.7"),
-            ("rocky9", True, "2.34", "3.4.29", "1.3.13"),
+            ("centos7", False, True, "2.17", None, None),
+            ("rocky9", True, False, "2.34", "3.4.29", "1.3.13"),
         ]
-        for build_os, enable_lumina, glibc, glibcxx, cxxabi in cases:
+        for build_os, enable_lumina, static_libstdcxx, glibc, glibcxx, cxxabi in cases:
             with self.subTest(build_os=build_os), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 _create_fake_package(root, enable_lumina)
-                responses = _mock_elf_outputs(enable_lumina, glibc, glibcxx, cxxabi)
+                responses = _mock_elf_outputs(
+                    enable_lumina,
+                    static_libstdcxx=static_libstdcxx,
+                    glibc=glibc,
+                    glibcxx=glibcxx,
+                    cxxabi=cxxabi,
+                )
                 with patch.object(checker.subprocess, "check_output", side_effect=responses):
                     checker.check(root, build_os)
                 manifest = json.loads((root / "share/paimon/manifest.json").read_text())
                 self.assertEqual(build_os, manifest["build_os"])
+                self.assertEqual(static_libstdcxx, manifest["static_libstdcxx"])
                 self.assertEqual(glibc, manifest["max_glibc"])
                 self.assertEqual(glibcxx, manifest["max_glibcxx"])
                 self.assertEqual(cxxabi, manifest["max_cxxabi"])
 
     def test_rejects_glibc_glibcxx_and_cxxabi_floor_violations(self):
         cases = [
-            ("centos7", False, "2.18", "3.4.19", "1.3.7", "GLIBC_2.18"),
-            ("centos7", False, "2.17", "3.4.20", "1.3.7", "GLIBCXX_3.4.20"),
-            ("centos7", False, "2.17", "3.4.19", "1.3.8", "CXXABI_1.3.8"),
-            ("rocky9", True, "2.35", "3.4.29", "1.3.13", "GLIBC_2.35"),
-            ("rocky9", True, "2.34", "3.4.30", "1.3.13", "GLIBCXX_3.4.30"),
-            ("rocky9", True, "2.34", "3.4.29", "1.3.14", "CXXABI_1.3.14"),
+            ("centos7", False, True, "2.18", None, None, "GLIBC_2.18"),
+            ("centos7", False, True, "2.17", "3.4.19", None, "GLIBCXX_3.4.19"),
+            ("centos7", False, True, "2.17", None, "1.3.7", "CXXABI_1.3.7"),
+            ("rocky9", True, False, "2.35", "3.4.29", "1.3.13", "GLIBC_2.35"),
+            ("rocky9", True, False, "2.34", "3.4.30", "1.3.13", "GLIBCXX_3.4.30"),
+            ("rocky9", True, False, "2.34", "3.4.29", "1.3.14", "CXXABI_1.3.14"),
         ]
-        for build_os, enable_lumina, glibc, glibcxx, cxxabi, expected_err in cases:
+        for build_os, enable_lumina, static_libstdcxx, glibc, glibcxx, cxxabi, expected_err in cases:
             with self.subTest(build_os=build_os, expected_err=expected_err), \
                     tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 _create_fake_package(root, enable_lumina)
-                responses = _mock_elf_outputs(enable_lumina, glibc, glibcxx, cxxabi)
+                responses = _mock_elf_outputs(
+                    enable_lumina,
+                    static_libstdcxx=static_libstdcxx,
+                    glibc=glibc,
+                    glibcxx=glibcxx,
+                    cxxabi=cxxabi,
+                )
                 with patch.object(checker.subprocess, "check_output", side_effect=responses):
                     with self.assertRaisesRegex(RuntimeError, expected_err):
                         checker.check(root, build_os)
@@ -435,6 +466,9 @@ class CheckPackageTest(unittest.TestCase):
             _create_fake_package(root, False)
             responses = _mock_elf_outputs(
                 False,
+                static_libstdcxx=True,
+                glibcxx=None,
+                cxxabi=None,
                 override_by_lib={
                     "libpaimon.so": {
                         "dynamic": "(NEEDED) Shared library: [libunwind.so.8]\n"
@@ -447,12 +481,29 @@ class CheckPackageTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "libunwind.so.8"):
                     checker.check(root, "centos7")
 
+        # 1b. Dynamic libstdc++.so.6 rejected on centos7 (static_libstdcxx=true)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_fake_package(root, False)
+            responses = _mock_elf_outputs(
+                False,
+                static_libstdcxx=False,
+                glibcxx=None,
+                cxxabi=None,
+            )
+            with patch.object(checker.subprocess, "check_output", side_effect=responses):
+                with self.assertRaisesRegex(RuntimeError, r"libstdc\+\+\.so\.6"):
+                    checker.check(root, "centos7")
+
         # 2. Non-relocatable RUNPATH pointing at build directory
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _create_fake_package(root, False)
             responses = _mock_elf_outputs(
                 False,
+                static_libstdcxx=True,
+                glibcxx=None,
+                cxxabi=None,
                 override_by_lib={
                     "libpaimon_orc_file_format.so": {
                         "dynamic": "(NEEDED) Shared library: [libpaimon.so]\n"
@@ -470,6 +521,9 @@ class CheckPackageTest(unittest.TestCase):
             _create_fake_package(root, False)
             responses = _mock_elf_outputs(
                 False,
+                static_libstdcxx=True,
+                glibcxx=None,
+                cxxabi=None,
                 override_by_lib={
                     "libpaimon.so": {
                         "symbols": "0000000000001000 T _ZN6paimon6Status2OKEv\n"
@@ -481,6 +535,26 @@ class CheckPackageTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "leaked non-paimon"):
                     checker.check(root, "centos7")
 
+        # 3b. Missing C++11 ABI (NSt7__cxx11) symbols in libpaimon.so (legacy COW std::string ABI)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_fake_package(root, False)
+            responses = _mock_elf_outputs(
+                False,
+                static_libstdcxx=True,
+                glibcxx=None,
+                cxxabi=None,
+                override_by_lib={
+                    "libpaimon.so": {
+                        "symbols": "0000000000001000 T _ZN6paimon6Status2OKEv\n"
+                                   "0000000000001200 T _ZN6paimon17FileSystemFactory3GetERKSsS1_RKSt3mapISsSsSt4lessISsESaISt4pairIKSsSsEEE\n"
+                    }
+                },
+            )
+            with patch.object(checker.subprocess, "check_output", side_effect=responses):
+                with self.assertRaisesRegex(RuntimeError, "NSt7__cxx11"):
+                    checker.check(root, "centos7")
+
         # 4. Unexpected static archive in lib/
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -488,12 +562,16 @@ class CheckPackageTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "static archives"):
                 checker.check(root, "centos7")
 
-        # 5. Hardcoded build path in installed CMake config
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            _create_fake_package(root, False, cmake_content='set(FOO "/work/build/lib")\n')
-            with self.assertRaisesRegex(RuntimeError, "Non-relocatable build path"):
-                checker.check(root, "centos7")
+        # 5. Hardcoded build or toolchain path in installed CMake config
+        for bad_cmake in (
+            'set(FOO "/work/build/lib")\n',
+            'set(FOO "/opt/rh/gcc-toolset-10/root/usr/lib64")\n',
+        ):
+            with self.subTest(bad_cmake=bad_cmake), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _create_fake_package(root, False, cmake_content=bad_cmake)
+                with self.assertRaisesRegex(RuntimeError, "Non-relocatable build path"):
+                    checker.check(root, "centos7")
 
         # 6. Lumina mistakenly present in centos7 package
         with tempfile.TemporaryDirectory() as tmp:

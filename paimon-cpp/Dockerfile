@@ -17,7 +17,7 @@ ARG BUILD_IMAGE
 FROM ${BUILD_IMAGE} AS builder
 
 ARG PAIMON_BUILD_OS
-ARG CENTOS7_GCC_VERSION=10.2.1
+ARG CENTOS7_GCC_VERSION=14.3.0
 ARG ROCKY9_GCC_VERSION=11.5.0
 ARG PAIMON_BUILD_JOBS=
 
@@ -25,8 +25,9 @@ SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
 # Install native distro build prerequisites on rocky9 (including pinned GCC,
 # cmake, and ninja-build from crb, omitting curl to avoid conflicting with
-# curl-minimal). On centos7 (official manylinux2014), devtoolset-10 GCC 10.2.1,
-# cmake, make, and binutils are already preinstalled; ensure python3 is on PATH.
+# curl-minimal). On centos7 (starrocks/toolchains-centos7), source-built GNU
+# GCC 14.3.0 (with C++11 ABI enabled), cmake, make, python3, and binutils are
+# already preinstalled.
 RUN if [ "$PAIMON_BUILD_OS" = rocky9 ]; then \
         dnf -y --enablerepo=crb install --setopt=install_weak_deps=0 \
             "gcc-${ROCKY9_GCC_VERSION}" "gcc-c++-${ROCKY9_GCC_VERSION}" \
@@ -34,16 +35,14 @@ RUN if [ "$PAIMON_BUILD_OS" = rocky9 ]; then \
             perl python3 binutils findutils which; \
         dnf clean all; \
     elif [ "$PAIMON_BUILD_OS" = centos7 ]; then \
-        if ! command -v python3 >/dev/null 2>&1; then \
-            py=$(ls -d /opt/python/cp3*[0-9]/bin/python3 2>/dev/null | sort -V | tail -n 1); \
-            test -n "$py"; \
-            ln -sf "$py" /usr/local/bin/python3; \
-        fi; \
+        test -x "${STARROCKS_GCC_HOME}/bin/gcc"; \
+        test -x "${STARROCKS_GCC_HOME}/bin/g++"; \
+        command -v python3 >/dev/null 2>&1; \
     else \
         echo "Unsupported PAIMON_BUILD_OS: $PAIMON_BUILD_OS" >&2; \
         exit 1; \
     fi && \
-    cmake --version && (ninja --version || make --version)
+    python3 --version && cmake --version && (ninja --version || make --version)
 
 WORKDIR /src
 COPY platforms.json build.py /src/
@@ -53,14 +52,18 @@ COPY platforms.json build.py /src/
 # verified on demand by paimon-cpp's CMake ExternalProject rules during build.
 RUN python3 /src/build.py --fetch-only --source-dir /work/src/paimon-cpp
 
-COPY check-package.py dlopen_check.c test_package.py build.sh README.md /src/
+COPY check-package.py dlopen_check.c test_package.py build.sh /src/
 
 # Run packaging unit tests, compile the clean-runtime dlopen checker, build and
 # stage paimon-cpp, and validate the resulting ELF package before export.
 RUN if [ "$PAIMON_BUILD_OS" = centos7 ]; then \
-        export PATH="/opt/rh/devtoolset-10/root/usr/bin:${PATH}"; \
-        export CC=/opt/rh/devtoolset-10/root/usr/bin/gcc; \
-        export CXX=/opt/rh/devtoolset-10/root/usr/bin/g++; \
+        export PATH="${STARROCKS_GCC_HOME}/bin:${PATH}"; \
+        export CC="${STARROCKS_GCC_HOME}/bin/gcc"; \
+        export CXX="${STARROCKS_GCC_HOME}/bin/g++"; \
+        # Needed only for build-time host tools (such as bundled protoc run
+        # during ORC codegen); all staged shared libraries link libstdc++
+        # statically and are verified in clean runtime containers without it.
+        export LD_LIBRARY_PATH="${STARROCKS_GCC_HOME}/lib64${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"; \
         expected_gcc="$CENTOS7_GCC_VERSION"; \
     else \
         export CC=/usr/bin/gcc; \

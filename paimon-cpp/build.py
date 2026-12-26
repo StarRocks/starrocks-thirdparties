@@ -46,7 +46,7 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def download_verified(urls, dest, expected_sha256, retries=3, timeout=180):
+def download_verified(url, dest, expected_sha256, retries=3, timeout=180):
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.is_file():
@@ -54,46 +54,44 @@ def download_verified(urls, dest, expected_sha256, retries=3, timeout=180):
             return dest
         dest.unlink()
 
-    url_list = [urls] if isinstance(urls, str) else list(urls)
     last_error = None
     tmp = dest.with_name(dest.name + ".part")
-    for url in url_list:
-        for attempt in range(1, retries + 1):
-            try:
-                req = urllib.request.Request(
-                    url, headers={"User-Agent": "starrocks-thirdparties-paimon-cpp/1.0"}
-                )
-                digest = hashlib.sha256()
-                with urllib.request.urlopen(req, timeout=timeout) as response, tmp.open("wb") as out:
-                    while True:
-                        chunk = response.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        digest.update(chunk)
-                        out.write(chunk)
-                actual = digest.hexdigest()
-                if actual.lower() != expected_sha256.lower():
-                    tmp.unlink()
-                    raise RuntimeError(
-                        "SHA-256 mismatch for {}: expected {}, got {}".format(
-                            url, expected_sha256, actual
-                        )
+    for attempt in range(1, retries + 1):
+        try:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "starrocks-thirdparties-paimon-cpp/1.0"}
+            )
+            digest = hashlib.sha256()
+            with urllib.request.urlopen(req, timeout=timeout) as response, tmp.open("wb") as out:
+                while True:
+                    chunk = response.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+                    out.write(chunk)
+            actual = digest.hexdigest()
+            if actual.lower() != expected_sha256.lower():
+                tmp.unlink()
+                raise RuntimeError(
+                    "SHA-256 mismatch for {}: expected {}, got {}".format(
+                        url, expected_sha256, actual
                     )
-                tmp.rename(dest)
-                return dest
-            except (urllib.error.URLError, OSError) as err:
-                last_error = err
-                if tmp.exists():
-                    tmp.unlink()
-                if attempt < retries:
-                    time.sleep(min(2 * attempt, 6))
-            except Exception:
-                if tmp.exists():
-                    tmp.unlink()
-                raise
+                )
+            tmp.rename(dest)
+            return dest
+        except (urllib.error.URLError, OSError) as err:
+            last_error = err
+            if tmp.exists():
+                tmp.unlink()
+            if attempt < retries:
+                time.sleep(min(2 * attempt, 6))
+        except Exception:
+            if tmp.exists():
+                tmp.unlink()
+            raise
 
     raise RuntimeError(
-        "Failed to download {} from {}: {}".format(dest.name, url_list, last_error)
+        "Failed to download {} from {}: {}".format(dest.name, url, last_error)
     )
 
 
@@ -127,8 +125,7 @@ def fetch_source(source_dir, config):
     source_dir.parent.mkdir(parents=True, exist_ok=True)
     src_cfg = config["source"]
     tarball = source_dir.parent / src_cfg["filename"]
-    urls = [src_cfg["url"]] + list(src_cfg.get("fallback_urls", []))
-    download_verified(urls, tarball, src_cfg["sha256"])
+    download_verified(src_cfg["url"], tarball, src_cfg["sha256"])
 
     extract_stage = Path(tempfile.mkdtemp(prefix=".paimon-src-", dir=str(source_dir.parent)))
     try:
@@ -195,9 +192,9 @@ def prepare_build_env(base_env):
 
 
 def cmake_configure_args(source_dir, build_dir, install_prefix, enable_lumina,
-                         generator="Ninja"):
+                         static_libstdcxx=False, generator="Ninja"):
     """Return the exact CMake configure command for StarRocks' paimon-cpp profile."""
-    return [
+    args = [
         "cmake",
         "-S", str(source_dir),
         "-B", str(build_dir),
@@ -230,6 +227,9 @@ def cmake_configure_args(source_dir, build_dir, install_prefix, enable_lumina,
         # Prevent bundled glog from opportunistically linking host libunwind.so.
         "-DLIBUNWIND_LIBRARY=LIBUNWIND_LIBRARY-NOTFOUND",
     ]
+    if static_libstdcxx:
+        args.append("-DCMAKE_SHARED_LINKER_FLAGS=-static-libstdc++")
+    return args
 
 
 def strip_shared_libraries(lib_dir, env):
@@ -293,10 +293,11 @@ def compiler_version(env):
 def build(args):
     config = load_config(args.config)
     platforms = config["platforms"]
-    if args.build_os not in platforms:
+    if args.build_os not in platforms or "runtimes" not in platforms[args.build_os]:
         raise RuntimeError("Unsupported Paimon build platform: " + args.build_os)
     plat_cfg = platforms[args.build_os]
     enable_lumina = bool(plat_cfg["enable_lumina"])
+    static_libstdcxx = bool(plat_cfg.get("static_libstdcxx", False))
 
     system = platform.system()
     machine = {"arm64": "aarch64", "AMD64": "x86_64"}.get(platform.machine(), platform.machine())
@@ -318,7 +319,12 @@ def build(args):
     stage = Path(tempfile.mkdtemp(prefix=".paimon-install-", dir=str(prefix.parent)))
     try:
         configure_cmd = cmake_configure_args(
-            source_dir, build_dir, stage, enable_lumina, generator=generator
+            source_dir,
+            build_dir,
+            stage,
+            enable_lumina,
+            static_libstdcxx=static_libstdcxx,
+            generator=generator,
         )
         subprocess.run(configure_cmd, env=env, check=True)
         subprocess.run(
@@ -349,6 +355,7 @@ def build(args):
             "arch": machine,
             "build_os": args.build_os,
             "enable_lumina": enable_lumina,
+            "static_libstdcxx": static_libstdcxx,
             "compiler": compiler_version(env),
             "libraries": sorted(libraries_sha256.keys()),
             "libraries_sha256": libraries_sha256,

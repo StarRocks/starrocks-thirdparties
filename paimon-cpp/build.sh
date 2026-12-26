@@ -26,7 +26,8 @@ config = json.loads(open(sys.argv[1]).read())
 platforms = [
     os_name + '-' + arch
     for os_name, info in config['platforms'].items()
-    for arch in info['arches']
+    if 'runtimes' in info
+    for arch in ('x86_64', 'aarch64')
 ]
 print(json.dumps({'version': config['version'], 'platforms': platforms}))
 PYMETA
@@ -82,18 +83,17 @@ if '-' not in platform_arg:
     sys.exit('Unsupported Paimon build platform: ' + platform_arg)
 build_os, target_arch = platform_arg.rsplit('-', 1)
 platforms = config['platforms']
-if build_os not in platforms or target_arch not in platforms[build_os]['arches']:
+if (build_os not in platforms or 'runtimes' not in platforms[build_os]
+        or target_arch not in ('x86_64', 'aarch64')):
     sys.exit('Unsupported Paimon build platform: ' + platform_arg)
 
 selected = platforms[build_os]
-runtime_images = config['runtime_images']
 print(config['version'])
 print(build_os)
 print(target_arch)
-print('1' if selected['enable_lumina'] else '0')
-print(selected['build_images'][target_arch])
+print(selected['image'])
 for runtime in selected['runtimes']:
-    print(runtime_images[runtime][target_arch])
+    print(platforms[runtime]['image'])
 PYPLATFORM
 )
 
@@ -105,9 +105,8 @@ done <<< "$resolved"
 version=${lines[0]}
 build_os=${lines[1]}
 target_arch=${lines[2]}
-enable_lumina=${lines[3]}
-build_image=${lines[4]}
-runtime_images=("${lines[@]:5}")
+build_image=${lines[3]}
+runtime_images=("${lines[@]:4}")
 
 arch=$(uname -m)
 if [[ $(uname -s) != Linux || ( $arch != x86_64 && $arch != aarch64 ) ]]; then
@@ -146,31 +145,17 @@ docker buildx build \
     "${cache_args[@]}" \
     "$source_dir"
 
-expected_libs=(
-    libpaimon.so
-    libpaimon_file_index.so
-    libpaimon_global_index.so
-    libpaimon_local_file_system.so
-    libpaimon_blob_file_format.so
-    libpaimon_orc_file_format.so
-    libpaimon_parquet_file_format.so
-    libpaimon_avro_file_format.so
-)
-if [[ "$enable_lumina" == "1" ]]; then
-    expected_libs+=(
-        liblumina.so
-        libpaimon_lumina_index.so
-    )
-fi
-
-# Verify that the exact staged package dlopen()s cleanly on its build OS and
-# every declared newer runtime image without network access or LD_LIBRARY_PATH.
+# check-package.py has already asserted the exact library set. Load each library
+# in its own process, so that only $ORIGIN can resolve its siblings.
 for runtime_image in "${runtime_images[@]}"; do
     docker run --rm --network none \
         -v "$stage/paimon-cpp:/opt/paimon-cpp:ro" \
         -v "$stage/.test/dlopen_check:/dlopen_check:ro" \
-        "$runtime_image" \
-        /dlopen_check /opt/paimon-cpp/lib "${expected_libs[@]}"
+        "$runtime_image" /bin/sh -ec '
+        unset LD_LIBRARY_PATH
+        for lib in /opt/paimon-cpp/lib/*.so; do
+            /dlopen_check /opt/paimon-cpp/lib "${lib##*/}"
+        done'
 done
 
 archive="paimon-cpp-$version-$package_platform.tar.gz"

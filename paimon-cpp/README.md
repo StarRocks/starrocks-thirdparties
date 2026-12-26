@@ -43,20 +43,27 @@ The CMake profile matches StarRocks' `thirdparty/build-thirdparty.sh`
 
 ## Supported platforms and ABI floors
 
-| Build OS | Architectures | Pinned GCC | Lumina vector index | Max `GLIBC` | Max `GLIBCXX` | Max `CXXABI` | Runtime checks |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `centos7` | `x86_64`, `aarch64` | `10.2.1` | Disabled (`PAIMON_ENABLE_LUMINA=OFF`) | `2.17` | `3.4.19` | `1.3.7` | `centos7`, `rocky9`, `ubuntu24` |
-| `rocky9` | `x86_64`, `aarch64` | `11.5.0` | Enabled (`PAIMON_ENABLE_LUMINA=ON`, bundles `liblumina.so` 0.4.0) | `2.34` | `3.4.29` | `1.3.13` | `rocky9`, `ubuntu24` |
+| Build OS | Architectures | Pinned GCC | Lumina vector index | C++ runtime (`libstdc++`) | Max `GLIBC` | Max `GLIBCXX` | Max `CXXABI` | Runtime checks |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `centos7` | `x86_64`, `aarch64` | `14.3.0` | Disabled (`PAIMON_ENABLE_LUMINA=OFF`) | Static (`-static-libstdc++`) | `2.17` | `—` (static) | `—` (static) | `centos7`, `rocky9`, `ubuntu24` |
+| `rocky9` | `x86_64`, `aarch64` | `11.5.0` | Enabled (`PAIMON_ENABLE_LUMINA=ON`, bundles `liblumina.so` 0.4.0) | Dynamic (`libstdc++.so.6`) | `2.34` | `3.4.29` | `1.3.13` | `rocky9`, `ubuntu24` |
 
 ### Why two build distributions (`centos7` and `rocky9`)
 
 - Upstream prebuilt `liblumina.so` (`lumina_release-0.4.0.tar.gz`) requires
   `GLIBC_2.29`, `GLIBCXX_3.4.28`, and `CXXABI_1.3.11`, so it cannot load on
   CentOS 7 (`glibc 2.17`, `GLIBCXX_3.4.19`).
-- The **`centos7`** builds omit Lumina and compile inside official
-  `quay.io/pypa/manylinux2014_{x86_64,aarch64}` (`devtoolset-10` GCC 10.2.1 with
-  `libstdc++_nonshared.a`), producing a portable package that runs on CentOS 7,
-  Rocky Linux 9, Ubuntu 22.04, and Ubuntu 24.04.
+- The **`centos7`** builds omit Lumina and compile inside
+  `starrocks/toolchains-centos7` (StarRocks' source-built GNU GCC `14.3.0`,
+  which enables the C++11 dual ABI `_GLIBCXX_USE_CXX11_ABI=1`, unlike Red Hat
+  `devtoolset` toolchains that forcibly disable `_GLIBCXX_USE_DUAL_ABI` and
+  produce legacy `std::string` symbols incompatible with StarRocks BE). Each
+  `libpaimon*.so` links `-static-libstdc++` with all non-`paimon::*` symbols
+  hidden via `src/paimon/symbols.map` and `-Wl,--exclude-libs,ALL`, so the
+  resulting package exports the new `std::__cxx11` ABI expected by StarRocks BE
+  while carrying zero dependency on CentOS 7's older system `libstdc++.so.6`
+  (`GLIBCXX_3.4.19`) and runs on CentOS 7, Rocky Linux 9, Ubuntu 22.04, and
+  Ubuntu 24.04.
 - The **`rocky9`** builds enable Lumina and compile inside official
   `rockylinux/rockylinux:9.7` using Rocky 9's native distro GCC `11.5.0`
   (`/usr/bin/gcc`, `/usr/bin/g++`, version-pinned and enforced in `Dockerfile`)
@@ -116,13 +123,32 @@ Beyond standard glibc (`libc.so.6`, `libm.so.6`, `libpthread.so.0`, `libdl.so.2`
 `librt.so.1`), `libgcc_s.so.1`, and the dynamic linker (`ld-linux-*`), the
 shared libraries declare the following `NEEDED` entries:
 
-- **`libstdc++.so.6`**: `libpaimon*.so` exposes a C++17 STL public API
-  (`std::string`, `std::vector`, `std::shared_ptr`, etc.) with
-  `_GLIBCXX_USE_CXX11_ABI=1` consumed by StarRocks' `libstarrocks_paimon.so`
-  shim, and prebuilt `liblumina.so` also links `libstdc++.so.6` dynamically.
-  Keeping `libstdc++.so.6` dynamic (while capping symbol versions at
-  `GLIBCXX_3.4.19` on `centos7` and `GLIBCXX_3.4.29` on `rocky9`) ensures
-  proper RTTI/exception interoperability and cross-distro portability.
+- **`libstdc++.so.6` (`rocky9` only; statically linked on `centos7`)**:
+  - **`centos7` (`-static-libstdc++`, no `libstdc++.so.6` `NEEDED`)**: Because
+    stock CentOS 7's `/lib64/libstdc++.so.6` (GCC 4.8.5, `GLIBCXX_3.4.19`)
+    physically lacks C++11 `std::__cxx11` symbols (`GLIBCXX_3.4.21+`), `centos7`
+    embeds `libstdc++` statically into each `libpaimon*.so` with all
+    non-`paimon::*` symbols hidden via `src/paimon/symbols.map` and
+    `-Wl,--exclude-libs,ALL`. `check-package.py` forbids `libstdc++.so.6`,
+    `GLIBCXX_*`, and `CXXABI_*` references on `centos7` while asserting that
+    `libpaimon.so` exports `NSt7__cxx11` symbols.
+  - **`rocky9` (dynamic `libstdc++.so.6`, temporary exception due to prebuilt
+    `liblumina.so`)**: `rocky9` cannot yet drop `libstdc++.so.6` because it
+    bundles upstream prebuilt `liblumina.so` (`lumina_release-0.4.0.tar.gz`),
+    which already carries a dynamic `DT_NEEDED: libstdc++.so.6`
+    (`GLIBCXX_3.4.28`) and exchanges C++ STL types directly with
+    `libpaimon_lumina_index.so`. Keeping `libstdc++.so.6` dynamic on `rocky9`
+    (while capping symbol versions at `GLIBCXX_3.4.29` / `CXXABI_1.3.13` and
+    verifying clean-container `dlopen` checks with `--network none`) lets `libstarrocks_paimon.so`, `libpaimon*.so`, and
+    `liblumina.so` share one system `libstdc++.so.6` runtime rather than mixing
+    static `libstdc++.a` and dynamic `libstdc++.so.6` across the
+    `libpaimon_lumina_index.so` / `liblumina.so` boundary.
+  - **TODO**: Once Lumina is open-sourced and can be compiled from source
+    instead of consuming the prebuilt `liblumina.so` binary, build Lumina from
+    source with `-static-libstdc++` and hidden internal symbols so `rocky9` can
+    also link `libstdc++` statically and drop `libstdc++.so.6` completely (and,
+    if Lumina also builds against `glibc 2.17`, consolidate into a single
+    `centos7`-floor package with Lumina enabled).
 - **Sibling libraries via `RUNPATH=$ORIGIN`**: Plugin libraries
   (`libpaimon_*.so`) depend on `libpaimon.so` (plus `libpaimon_file_index.so`
   for `libpaimon_global_index.so`, and `liblumina.so` for
@@ -139,6 +165,8 @@ shared libraries declare the following `NEEDED` entries:
   `dlclose` aborts on duplicate registration.
 - On `centos7` packages (`libpaimon_lumina_index.so` absent), StarRocks'
   `be/cmake_modules/ThirdParty.cmake` should treat `paimon_lumina_index` as
-  optional when linking `libstarrocks_paimon.so`; at runtime,
-  `GlobalIndexerFactory::Get("lumina", ...)` returns `nullptr` and
+  optional when linking `libstarrocks_paimon.so` (and when building StarRocks
+  BE on `starrocks/toolchains-centos7` to run on stock CentOS 7 hosts, link
+  `starrocks_paimon` with `-static-libstdc++` matching `starrocks_be`); at
+  runtime, `GlobalIndexerFactory::Get("lumina", ...)` returns `nullptr` and
   `PaimonGlobalIndexScanner` already reports `Status::NotSupported`.
