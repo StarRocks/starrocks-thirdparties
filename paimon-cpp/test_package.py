@@ -311,8 +311,14 @@ class BuildPyTest(unittest.TestCase):
         self.assertIn("Unix Makefiles", rocky_args)
         self.assertIn("-DPAIMON_ENABLE_LUMINA=OFF", centos_args)
         self.assertIn("-DPAIMON_ENABLE_LUMINA=ON", rocky_args)
-        self.assertIn("-DCMAKE_SHARED_LINKER_FLAGS=-static-libstdc++", centos_args)
-        self.assertNotIn("-DCMAKE_SHARED_LINKER_FLAGS=-static-libstdc++", rocky_args)
+        self.assertIn(
+            "-DCMAKE_SHARED_LINKER_FLAGS=-static-libstdc++ -static-libgcc",
+            centos_args,
+        )
+        self.assertNotIn(
+            "-DCMAKE_SHARED_LINKER_FLAGS=-static-libstdc++ -static-libgcc",
+            rocky_args,
+        )
 
     def test_install_preserves_unowned_prefix_and_restores_on_failure(self):
         with tempfile.TemporaryDirectory() as tmp:

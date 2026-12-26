@@ -228,7 +228,7 @@ def cmake_configure_args(source_dir, build_dir, install_prefix, enable_lumina,
         "-DLIBUNWIND_LIBRARY=LIBUNWIND_LIBRARY-NOTFOUND",
     ]
     if static_libstdcxx:
-        args.append("-DCMAKE_SHARED_LINKER_FLAGS=-static-libstdc++")
+        args.append("-DCMAKE_SHARED_LINKER_FLAGS=-static-libstdc++ -static-libgcc")
     return args
 
 
