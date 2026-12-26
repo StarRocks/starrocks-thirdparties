@@ -17,17 +17,20 @@ ARG BUILD_IMAGE
 FROM ${BUILD_IMAGE} AS builder
 
 ARG PAIMON_BUILD_OS
+ARG CENTOS7_GCC_VERSION=10.2.1
+ARG ROCKY9_GCC_VERSION=11.5.0
 ARG PAIMON_BUILD_JOBS=
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
-# Install native distro build prerequisites on rocky9 (including cmake and
-# ninja-build from crb, omitting curl to avoid conflicting with curl-minimal).
-# On centos7 (official manylinux2014), devtoolset-10 GCC 10.2.1, cmake, make,
-# and binutils are already preinstalled; ensure python3 is on PATH.
+# Install native distro build prerequisites on rocky9 (including pinned GCC,
+# cmake, and ninja-build from crb, omitting curl to avoid conflicting with
+# curl-minimal). On centos7 (official manylinux2014), devtoolset-10 GCC 10.2.1,
+# cmake, make, and binutils are already preinstalled; ensure python3 is on PATH.
 RUN if [ "$PAIMON_BUILD_OS" = rocky9 ]; then \
         dnf -y --enablerepo=crb install --setopt=install_weak_deps=0 \
-            gcc gcc-c++ cmake ninja-build make patch tar gzip bzip2 xz \
+            "gcc-${ROCKY9_GCC_VERSION}" "gcc-c++-${ROCKY9_GCC_VERSION}" \
+            cmake ninja-build make patch tar gzip bzip2 xz \
             perl python3 binutils findutils which; \
         dnf clean all; \
     elif [ "$PAIMON_BUILD_OS" = centos7 ]; then \
@@ -58,11 +61,15 @@ RUN if [ "$PAIMON_BUILD_OS" = centos7 ]; then \
         export PATH="/opt/rh/devtoolset-10/root/usr/bin:${PATH}"; \
         export CC=/opt/rh/devtoolset-10/root/usr/bin/gcc; \
         export CXX=/opt/rh/devtoolset-10/root/usr/bin/g++; \
+        expected_gcc="$CENTOS7_GCC_VERSION"; \
     else \
         export CC=/usr/bin/gcc; \
         export CXX=/usr/bin/g++; \
+        expected_gcc="$ROCKY9_GCC_VERSION"; \
     fi; \
     "$CC" --version && "$CXX" --version; \
+    test "$("$CC" -dumpfullversion -dumpversion)" = "$expected_gcc"; \
+    test "$("$CXX" -dumpfullversion -dumpversion)" = "$expected_gcc"; \
     python3 -m unittest discover -s /src -p 'test_*.py' -v; \
     mkdir -p /out/.test; \
     "$CC" -std=c11 -O2 -Wall -Wextra -Werror -fno-omit-frame-pointer \

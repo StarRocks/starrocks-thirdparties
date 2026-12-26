@@ -43,10 +43,10 @@ The CMake profile matches StarRocks' `thirdparty/build-thirdparty.sh`
 
 ## Supported platforms and ABI floors
 
-| Build OS | Architectures | Lumina vector index | Max `GLIBC` | Max `GLIBCXX` | Max `CXXABI` | Runtime checks |
-| --- | --- | --- | --- | --- | --- | --- |
-| `centos7` | `x86_64`, `aarch64` | Disabled (`PAIMON_ENABLE_LUMINA=OFF`) | `2.17` | `3.4.19` | `1.3.7` | `centos7`, `rocky9`, `ubuntu24` |
-| `rocky9` | `x86_64`, `aarch64` | Enabled (`PAIMON_ENABLE_LUMINA=ON`, bundles `liblumina.so` 0.4.0) | `2.34` | `3.4.29` | `1.3.13` | `rocky9`, `ubuntu24` |
+| Build OS | Architectures | Pinned GCC | Lumina vector index | Max `GLIBC` | Max `GLIBCXX` | Max `CXXABI` | Runtime checks |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `centos7` | `x86_64`, `aarch64` | `10.2.1` | Disabled (`PAIMON_ENABLE_LUMINA=OFF`) | `2.17` | `3.4.19` | `1.3.7` | `centos7`, `rocky9`, `ubuntu24` |
+| `rocky9` | `x86_64`, `aarch64` | `11.5.0` | Enabled (`PAIMON_ENABLE_LUMINA=ON`, bundles `liblumina.so` 0.4.0) | `2.34` | `3.4.29` | `1.3.13` | `rocky9`, `ubuntu24` |
 
 ### Why two build distributions (`centos7` and `rocky9`)
 
@@ -58,11 +58,11 @@ The CMake profile matches StarRocks' `thirdparty/build-thirdparty.sh`
   `libstdc++_nonshared.a`), producing a portable package that runs on CentOS 7,
   Rocky Linux 9, Ubuntu 22.04, and Ubuntu 24.04.
 - The **`rocky9`** builds enable Lumina and compile inside official
-  `rockylinux/rockylinux:9.7` using Rocky 9's native distro GCC 11
-  (`/usr/bin/gcc`, `/usr/bin/g++`) rather than `starrocks/toolchains-rocky9`
-  (whose GCC 14.3 stamps `GLIBCXX_3.4.32`). This keeps `GLIBC <= 2.34` and
-  `GLIBCXX <= 3.4.29`, so one `rocky9` binary runs across Rocky Linux 9,
-  Ubuntu 22.04, and Ubuntu 24.04.
+  `rockylinux/rockylinux:9.7` using Rocky 9's native distro GCC `11.5.0`
+  (`/usr/bin/gcc`, `/usr/bin/g++`, version-pinned and enforced in `Dockerfile`)
+  rather than `starrocks/toolchains-rocky9` (whose GCC 14.3 stamps `GLIBCXX_3.4.32`). This
+  keeps `GLIBC <= 2.34` and `GLIBCXX <= 3.4.29`, so one `rocky9` binary runs
+  across Rocky Linux 9, Ubuntu 22.04, and Ubuntu 24.04.
 
 ## Build and release
 
