@@ -1,0 +1,29 @@
+{
+  "version": "0.4.0",
+  "source": {
+    "filename": "apache-paimon-cpp-0.4.0-src.tgz",
+    "url": "https://archive.apache.org/dist/paimon/paimon-cpp-0.4.0/apache-paimon-cpp-0.4.0-src.tgz",
+    "sha256": "67a8a094e9d9df760e3d5303b9ebbd870a564720e54946adcb42332ba2035fab"
+  },
+  "platforms": {
+    "centos7": {
+      "image": "starrocks/toolchains-centos7:main-20260707@sha256:8e3fae47e1bdfdaaba2b92816b3839f6ecbe711d09df7da4d82e01b9418688e2",
+      "enable_lumina": false,
+      "static_libstdcxx": true,
+      "glibc_floor": "2.17",
+      "runtimes": ["centos7", "rocky9", "ubuntu24"]
+    },
+    "rocky9": {
+      "image": "rockylinux/rockylinux:9.7@sha256:53f4c6dcb34e1403bd93207351f0af9a593610faeb7165cb8a037346765199b0",
+      "enable_lumina": true,
+      "static_libstdcxx": false,
+      "glibc_floor": "2.34",
+      "glibcxx_floor": "3.4.29",
+      "cxxabi_floor": "1.3.13",
+      "runtimes": ["rocky9", "ubuntu24"]
+    },
+    "ubuntu24": {
+      "image": "ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09"
+    }
+  }
+}
