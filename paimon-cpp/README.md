@@ -57,7 +57,10 @@ The CMake profile matches StarRocks' `thirdparty/build-thirdparty.sh`
   `starrocks/toolchains-centos7` (StarRocks' source-built GNU GCC `14.3.0`,
   which enables the C++11 dual ABI `_GLIBCXX_USE_CXX11_ABI=1`, unlike Red Hat
   `devtoolset` toolchains that forcibly disable `_GLIBCXX_USE_DUAL_ABI` and
-  produce legacy `std::string` symbols incompatible with StarRocks BE). Each
+  produce legacy `std::string` symbols incompatible with StarRocks BE), paired
+  with pinned `devtoolset-11-binutils` (`2.36.1-1.el7.2`, installed uniformly
+  on both `x86_64` and `aarch64` because CentOS 7's base `as` 2.30 / `ld` 2.27
+  predates x86 `WAITPKG` `tpause` emitted by GCC 14 for bundled oneTBB). Each
   `libpaimon*.so` links `-static-libstdc++` with all non-`paimon::*` symbols
   hidden via `src/paimon/symbols.map` and `-Wl,--exclude-libs,ALL`, so the
   resulting package exports the new `std::__cxx11` ABI expected by StarRocks BE
