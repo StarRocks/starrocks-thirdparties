@@ -20,7 +20,8 @@
  * Compiled inside the builder container (so its own glibc requirement matches
  * the package's build OS) and executed inside each supported target runtime
  * container with --network none to verify every .so loads with RTLD_NOW |
- * RTLD_LOCAL via $ORIGIN without LD_LIBRARY_PATH.
+ * RTLD_LOCAL via $ORIGIN (with LD_LIBRARY_PATH unset on stock runtimes, or
+ * restricted to only the paired cxx-runtime libraries on centos7).
  *
  * Libraries are intentionally never dlclose()d: paimon-cpp plugins register
  * themselves into libpaimon's global FactoryCreator singleton via static

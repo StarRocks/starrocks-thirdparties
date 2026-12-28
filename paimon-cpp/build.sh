@@ -93,7 +93,7 @@ print(build_os)
 print(target_arch)
 print(selected['image'])
 for runtime in selected['runtimes']:
-    print(platforms[runtime]['image'])
+    print(runtime + '=' + platforms[runtime]['image'])
 PYPLATFORM
 )
 
@@ -106,7 +106,7 @@ version=${lines[0]}
 build_os=${lines[1]}
 target_arch=${lines[2]}
 build_image=${lines[3]}
-runtime_images=("${lines[@]:4}")
+runtime_specs=("${lines[@]:4}")
 
 arch=$(uname -m)
 if [[ $(uname -s) != Linux || ( $arch != x86_64 && $arch != aarch64 ) ]]; then
@@ -147,15 +147,29 @@ docker buildx build \
 
 # check-package.py has already asserted the exact library set. Load each library
 # in its own process, so that only $ORIGIN can resolve its siblings.
-for runtime_image in "${runtime_images[@]}"; do
+# On centos7, stage only the toolchain's libstdc++.so.6 and libgcc_s.so.1 in a
+# private directory to mirror StarRocks BE's be/lib/cxx-runtime layout; other
+# runtimes load directly against stock distro libraries without LD_LIBRARY_PATH.
+for runtime_spec in "${runtime_specs[@]}"; do
+    runtime_name=${runtime_spec%%=*}
+    runtime_image=${runtime_spec#*=}
     docker run --rm --network none \
         -v "$stage/paimon-cpp:/opt/paimon-cpp:ro" \
         -v "$stage/.test/dlopen_check:/dlopen_check:ro" \
         "$runtime_image" /bin/sh -ec '
         unset LD_LIBRARY_PATH
+        if [ "$1" = centos7 ]; then
+            mkdir -p /tmp/cxx-runtime
+            for rt in libstdc++.so.6 libgcc_s.so.1; do
+                rt_path=$("${STARROCKS_GCC_HOME}/bin/g++" "-print-file-name=${rt}")
+                test -f "$rt_path"
+                cp -L "$rt_path" "/tmp/cxx-runtime/${rt}"
+            done
+            export LD_LIBRARY_PATH=/tmp/cxx-runtime
+        fi
         for lib in /opt/paimon-cpp/lib/*.so; do
             /dlopen_check /opt/paimon-cpp/lib "${lib##*/}"
-        done'
+        done' _ "$runtime_name"
 done
 
 archive="paimon-cpp-$version-$package_platform.tar.gz"

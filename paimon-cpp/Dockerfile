@@ -69,9 +69,8 @@ RUN if [ "$PAIMON_BUILD_OS" = centos7 ]; then \
         export PATH="${STARROCKS_GCC_HOME}/bin:/opt/rh/devtoolset-11/root/usr/bin:${PATH}"; \
         export CC="${STARROCKS_GCC_HOME}/bin/gcc"; \
         export CXX="${STARROCKS_GCC_HOME}/bin/g++"; \
-        # Needed only for build-time host tools (such as bundled protoc run
-        # during ORC codegen); all staged shared libraries link libstdc++
-        # statically and are verified in clean runtime containers without it.
+        # Needed for build-time host tools (such as bundled protoc run during
+        # ORC codegen) built with STARROCKS_GCC_HOME's dynamic C++ runtime.
         export LD_LIBRARY_PATH="${STARROCKS_GCC_HOME}/lib64${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"; \
         expected_gcc="$CENTOS7_GCC_VERSION"; \
         as --version | head -n 1 | grep -qF "$CENTOS7_BINUTILS_VERSION"; \

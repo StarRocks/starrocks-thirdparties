@@ -9,14 +9,14 @@
     "centos7": {
       "image": "starrocks/toolchains-centos7:main-20260707@sha256:8e3fae47e1bdfdaaba2b92816b3839f6ecbe711d09df7da4d82e01b9418688e2",
       "enable_lumina": false,
-      "static_libstdcxx": true,
       "glibc_floor": "2.17",
-      "runtimes": ["centos7", "rocky9", "ubuntu24"]
+      "glibcxx_floor": "3.4.33",
+      "cxxabi_floor": "1.3.15",
+      "runtimes": ["centos7"]
     },
     "rocky9": {
       "image": "rockylinux/rockylinux:9.7@sha256:53f4c6dcb34e1403bd93207351f0af9a593610faeb7165cb8a037346765199b0",
       "enable_lumina": true,
-      "static_libstdcxx": false,
       "glibc_floor": "2.34",
       "glibcxx_floor": "3.4.29",
       "cxxabi_floor": "1.3.13",

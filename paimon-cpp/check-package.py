@@ -58,6 +58,7 @@ ALLOWED_SYSTEM_NEEDED = {
     "libdl.so.2",
     "librt.so.1",
     "libgcc_s.so.1",
+    "libstdc++.so.6",
     "ld-linux-x86-64.so.2",
     "ld-linux-aarch64.so.1",
 }
@@ -97,12 +98,6 @@ def _check_symbol_versions(lib_name, version_info, prefix, floor_str):
     if not found:
         return None
     highest = max(found, key=_version_tuple)
-    if floor_str is None:
-        raise RuntimeError(
-            "{} unexpectedly requires {}_{} despite static C++ runtime linkage".format(
-                lib_name, prefix, highest
-            )
-        )
     floor = _version_tuple(floor_str)
     if _version_tuple(highest) > floor:
         raise RuntimeError(
@@ -166,10 +161,8 @@ def _check_rpath(lib_name, dynamic_output, require_origin):
         )
 
 
-def _check_needed(lib_name, needed, allowed_siblings, allow_libstdcxx):
+def _check_needed(lib_name, needed, allowed_siblings):
     allowed = set(ALLOWED_SYSTEM_NEEDED)
-    if allow_libstdcxx:
-        allowed.add("libstdc++.so.6")
     if lib_name == "libpaimon.so":
         pass
     elif lib_name == "liblumina.so":
@@ -195,10 +188,9 @@ def check(root, build_os, config_path=None):
         raise RuntimeError("Unsupported Paimon build platform: " + build_os)
     plat_cfg = platforms[build_os]
     enable_lumina = bool(plat_cfg["enable_lumina"])
-    static_libstdcxx = bool(plat_cfg.get("static_libstdcxx", False))
     glibc_floor = plat_cfg["glibc_floor"]
-    glibcxx_floor = plat_cfg.get("glibcxx_floor")
-    cxxabi_floor = plat_cfg.get("cxxabi_floor")
+    glibcxx_floor = plat_cfg["glibcxx_floor"]
+    cxxabi_floor = plat_cfg["cxxabi_floor"]
 
     # 1. Verify exact set of shared libraries and absence of static archives.
     lib_dir = root / "lib"
@@ -264,9 +256,7 @@ def check(root, build_os, config_path=None):
             ["readelf", "-d", str(lib_path)], universal_newlines=True
         )
         needed = re.findall(r"\(NEEDED\).*?\[(.*?)\]", dynamic)
-        _check_needed(
-            lib_name, needed, expected_libs, allow_libstdcxx=not static_libstdcxx
-        )
+        _check_needed(lib_name, needed, expected_libs)
         require_origin = lib_name.startswith("libpaimon_")
         _check_rpath(lib_name, dynamic, require_origin=require_origin)
         needed_map[lib_name] = needed
@@ -299,7 +289,6 @@ def check(root, build_os, config_path=None):
     manifest.update(
         build_os=build_os,
         enable_lumina=enable_lumina,
-        static_libstdcxx=static_libstdcxx,
         glibc_floor=glibc_floor,
         glibcxx_floor=glibcxx_floor,
         cxxabi_floor=cxxabi_floor,

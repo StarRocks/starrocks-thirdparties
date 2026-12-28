@@ -192,7 +192,7 @@ def prepare_build_env(base_env):
 
 
 def cmake_configure_args(source_dir, build_dir, install_prefix, enable_lumina,
-                         static_libstdcxx=False, generator="Ninja"):
+                         generator="Ninja"):
     """Return the exact CMake configure command for StarRocks' paimon-cpp profile."""
     args = [
         "cmake",
@@ -227,8 +227,6 @@ def cmake_configure_args(source_dir, build_dir, install_prefix, enable_lumina,
         # Prevent bundled glog from opportunistically linking host libunwind.so.
         "-DLIBUNWIND_LIBRARY=LIBUNWIND_LIBRARY-NOTFOUND",
     ]
-    if static_libstdcxx:
-        args.append("-DCMAKE_SHARED_LINKER_FLAGS=-static-libstdc++ -static-libgcc")
     return args
 
 
@@ -297,7 +295,6 @@ def build(args):
         raise RuntimeError("Unsupported Paimon build platform: " + args.build_os)
     plat_cfg = platforms[args.build_os]
     enable_lumina = bool(plat_cfg["enable_lumina"])
-    static_libstdcxx = bool(plat_cfg.get("static_libstdcxx", False))
 
     system = platform.system()
     machine = {"arm64": "aarch64", "AMD64": "x86_64"}.get(platform.machine(), platform.machine())
@@ -323,7 +320,6 @@ def build(args):
             build_dir,
             stage,
             enable_lumina,
-            static_libstdcxx=static_libstdcxx,
             generator=generator,
         )
         subprocess.run(configure_cmd, env=env, check=True)
@@ -355,7 +351,6 @@ def build(args):
             "arch": machine,
             "build_os": args.build_os,
             "enable_lumina": enable_lumina,
-            "static_libstdcxx": static_libstdcxx,
             "compiler": compiler_version(env),
             "libraries": sorted(libraries_sha256.keys()),
             "libraries_sha256": libraries_sha256,
