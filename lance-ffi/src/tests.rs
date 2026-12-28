@@ -122,6 +122,281 @@ unsafe fn batches(reader: *mut SrLanceReader) -> Vec<RecordBatch> {
     out
 }
 
+fn read_fragments(
+    uri: &str,
+    version: u64,
+    ids: &[u64],
+    fields: &[&str],
+) -> std::result::Result<Vec<RecordBatch>, String> {
+    let columns: Vec<_> = fields.iter().map(|name| view(name)).collect();
+    let mut out = ptr::null_mut();
+    let mut error = ptr::null_mut();
+    unsafe {
+        let status = sr_lance_reader_open_fragments(
+            view(uri),
+            version,
+            ids.as_ptr(),
+            ids.len(),
+            columns.as_ptr(),
+            columns.len(),
+            2,
+            0,
+            ptr::null(),
+            0,
+            SrLanceCancellation {
+                check: None,
+                context: ptr::null_mut(),
+            },
+            &mut out,
+            &mut error,
+        );
+        if status == SR_LANCE_ERROR {
+            assert!(out.is_null());
+            assert!(!error.is_null());
+            let message = CStr::from_ptr(error).to_str().unwrap().to_owned();
+            sr_lance_free_error(error);
+            return Err(message);
+        }
+        assert_eq!(status, SR_LANCE_NEXT_BATCH);
+        assert!(error.is_null());
+        assert_eq!(sr_lance_reader_version(out), version);
+        let rows = batches(out);
+        sr_lance_reader_close(out);
+        Ok(rows)
+    }
+}
+
+fn sorted_ids(rows: &[RecordBatch]) -> Vec<i32> {
+    let mut ids = rows
+        .iter()
+        .flat_map(|b| {
+            b.column(0)
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap()
+                .values()
+                .iter()
+                .copied()
+        })
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids
+}
+
+fn scan_options() -> SrLanceScanOptions {
+    SrLanceScanOptions {
+        struct_size: std::mem::size_of::<SrLanceScanOptions>(),
+        fragment_ids: ptr::null(),
+        fragment_count: 0,
+        filter: view(""),
+        vector_query: ptr::null(),
+        cache: ptr::null(),
+    }
+}
+
+unsafe fn read_options(
+    uri: &str,
+    version: u64,
+    options: &SrLanceScanOptions,
+) -> std::result::Result<Vec<i32>, String> {
+    let mut reader = ptr::null_mut();
+    let mut error = ptr::null_mut();
+    let status = sr_lance_reader_open_with_options(
+        view(uri),
+        version,
+        options,
+        &view("id"),
+        1,
+        16,
+        0,
+        ptr::null(),
+        0,
+        SrLanceCancellation {
+            check: None,
+            context: ptr::null_mut(),
+        },
+        &mut reader,
+        &mut error,
+    );
+    if status == SR_LANCE_ERROR {
+        assert!(reader.is_null());
+        assert!(!error.is_null());
+        let message = CStr::from_ptr(error).to_string_lossy().into_owned();
+        sr_lance_free_error(error);
+        return Err(message);
+    }
+    assert_eq!(status, SR_LANCE_NEXT_BATCH);
+    let rows = batches(reader);
+    sr_lance_reader_close(reader);
+    assert!(rows.iter().all(|b| b.num_columns() == 1));
+    Ok(sorted_ids(&rows))
+}
+
+#[test]
+fn scan_options_filter_only_the_selected_fragments() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("filters.lance");
+    let uri = path.to_str().unwrap();
+    write(uri, (0..6).collect(), WriteMode::Create);
+    let selected = [1u64];
+    let mut options = scan_options();
+    options.filter = view("`id` >= 3");
+    options.fragment_ids = selected.as_ptr();
+    options.fragment_count = selected.len();
+    unsafe {
+        assert_eq!(read_options(uri, 1, &options).unwrap(), [3]);
+        // Rejected scalar hints must preserve the range for the residual predicate.
+        options.filter = view("id = (");
+        assert_eq!(read_options(uri, 1, &options).unwrap(), [2, 3]);
+        assert!(read_options(uri, 0, &options).is_err());
+        options.struct_size = 0;
+        assert!(read_options(uri, 1, &options).is_err());
+    }
+}
+
+#[test]
+fn scan_options_search_an_index_segment_without_extra_output_columns() {
+    use arrow_array::{FixedSizeListArray, Float32Array};
+    use lance::index::{vector::VectorIndexParams, DatasetIndexExt};
+    use lance_index::IndexType;
+    use lance_linalg::distance::MetricType;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ann.lance");
+    let uri = path.to_str().unwrap();
+    let vectors = FixedSizeListArray::try_new(
+        Arc::new(Field::new("item", DataType::Float32, true)),
+        2,
+        Arc::new(Float32Array::from_iter_values(
+            (0..64).flat_map(|i| [i as f32, 1.0]),
+        )),
+        None,
+    )
+    .unwrap();
+    let batch = RecordBatch::try_from_iter([
+        (
+            "id",
+            Arc::new(Int32Array::from_iter_values(0..64)) as arrow_array::ArrayRef,
+        ),
+        ("vec", Arc::new(vectors) as arrow_array::ArrayRef),
+    ])
+    .unwrap();
+    let input = RecordBatchIterator::new(vec![Ok(batch.clone())], batch.schema());
+    let (version, uuid) = runtime().unwrap().block_on(async {
+        let mut ds = Dataset::write(input, uri, None).await.unwrap();
+        let params = VectorIndexParams::ivf_flat(1, MetricType::L2);
+        ds.create_index(
+            &["vec"],
+            IndexType::Vector,
+            Some("by_vec".to_string()),
+            &params,
+            true,
+        )
+        .await
+        .unwrap();
+        let indices = ds.load_indices().await.unwrap();
+        (
+            ds.version().version,
+            indices
+                .iter()
+                .find(|i| i.name == "by_vec")
+                .unwrap()
+                .uuid
+                .to_string(),
+        )
+    });
+    let vector = [9.0f32, 1.0];
+    let ids = [view(&uuid), view(&uuid)];
+    let mut query = SrLanceVectorQuery {
+        column: view("vec"),
+        values: vector.as_ptr(),
+        dimension: 2,
+        k: 1,
+        metric: 0,
+        segments: ids.as_ptr(),
+        segment_count: 1,
+        nprobes: 1,
+        refine_factor: 0,
+        prefilter: true,
+    };
+    let mut options = scan_options();
+    options.vector_query = &query;
+    unsafe {
+        assert_eq!(read_options(uri, version, &options).unwrap(), [9]);
+        options.filter = view("id >= 20");
+        assert_eq!(read_options(uri, version, &options).unwrap(), [20]);
+        options.filter = view("id = (");
+        assert!(read_options(uri, version, &options).is_err());
+        options.filter = view("");
+        query.segment_count = 2;
+        options.vector_query = &query;
+        assert!(read_options(uri, version, &options).is_err());
+        let fragment = 0u64;
+        options.fragment_ids = &fragment;
+        options.fragment_count = 1;
+        assert!(read_options(uri, version, &options).is_err());
+    }
+}
+
+#[test]
+fn fragment_scans_partition_a_snapshot_across_appends() {
+    let dir = tempfile::tempdir().unwrap();
+    let uri = dir.path().join("split.lance");
+    let uri = uri.to_str().unwrap();
+    write(uri, (0..7).collect(), WriteMode::Create);
+    let mut first = read_fragments(uri, 1, &[2, 0], &["id"]).unwrap();
+    assert_eq!(sorted_ids(&first), [0, 1, 4, 5]);
+
+    write(uri, vec![99], WriteMode::Append);
+    let second = read_fragments(uri, 1, &[1, 3], &["id"]).unwrap();
+    assert_eq!(sorted_ids(&second), [2, 3, 6]);
+    first.extend(second);
+    assert_eq!(sorted_ids(&first), (0..7).collect::<Vec<_>>());
+    assert!(read_fragments(uri, 1, &[4], &["id"]).is_err());
+    assert_eq!(
+        sorted_ids(&read_fragments(uri, 2, &[4], &["id"]).unwrap()),
+        [99]
+    );
+}
+
+#[test]
+fn fragment_scans_respect_deletions_and_id_gaps() {
+    let dir = tempfile::tempdir().unwrap();
+    let uri = dir.path().join("deleted.lance");
+    let uri = uri.to_str().unwrap();
+    write(uri, (0..6).collect(), WriteMode::Create);
+    runtime().unwrap().block_on(async {
+        let mut dataset = Dataset::open(uri).await.unwrap();
+        dataset.delete("id < 2 OR id = 3").await.unwrap();
+    });
+    // Fragment 0 is gone, fragment 1 has a deletion file and fragment 2 is intact.
+    assert!(read_fragments(uri, 2, &[0], &["id"]).is_err());
+    let rows = read_fragments(uri, 2, &[1], &["id"]).unwrap();
+    assert_eq!(sorted_ids(&rows), [2]);
+    let count = read_fragments(uri, 2, &[1], &[]).unwrap();
+    assert!(count.iter().all(|batch| batch.num_columns() == 0));
+    assert_eq!(count.iter().map(RecordBatch::num_rows).sum::<usize>(), 1);
+    let old = read_fragments(uri, 1, &[1], &["id"]).unwrap();
+    assert_eq!(sorted_ids(&old), [2, 3]);
+}
+
+#[test]
+fn invalid_fragment_selection_never_falls_back_to_full_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let uri = dir.path().join("invalid.lance");
+    let uri = uri.to_str().unwrap();
+    write(uri, (0..4).collect(), WriteMode::Create);
+    for (version, ids) in [
+        (0, &[0][..]),
+        (1, &[]),
+        (1, &[0, 0]),
+        (1, &[0, 2]),
+        (1, &[u64::MAX]),
+    ] {
+        let message = read_fragments(uri, version, ids, &["id"]).unwrap_err();
+        assert!(message.contains("fragment") && !message.contains(uri));
+    }
+}
+
 #[test]
 fn full_dataset_projection_snapshot_and_buffer_lifetime() {
     let dir = tempfile::tempdir().unwrap();
@@ -135,19 +410,7 @@ fn full_dataset_projection_snapshot_and_buffer_lifetime() {
         let result = batches(r);
         sr_lance_reader_close(r);
         // Arrays remain readable after their scanner and dataset have been destroyed.
-        let mut ids = result
-            .iter()
-            .flat_map(|b| {
-                b.column(0)
-                    .as_any()
-                    .downcast_ref::<Int32Array>()
-                    .unwrap()
-                    .values()
-                    .to_vec()
-            })
-            .collect::<Vec<_>>();
-        ids.sort();
-        assert_eq!(ids, (0..7).collect::<Vec<_>>());
+        assert_eq!(sorted_ids(&result), (0..7).collect::<Vec<_>>());
         assert!(result
             .iter()
             .all(|b| b.num_columns() == 1 && b.num_rows() <= 2));
