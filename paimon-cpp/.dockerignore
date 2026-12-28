@@ -1,0 +1,8 @@
+dist/
+build/
+installed/
+__pycache__/
+*.pyc
+*.tar.gz
+*.sha256
+.package-*
