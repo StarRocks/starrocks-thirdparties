@@ -18,6 +18,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define SR_LANCE_HAS_FRAGMENT_SCAN 1
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -49,6 +51,15 @@ int sr_lance_reader_open(SrLanceString dataset_uri, uint64_t version, const SrLa
                          int32_t batch_size, int32_t cloud_type, const SrLanceStringPair* properties,
                          size_t property_count, SrLanceCancellation cancellation, SrLanceReader** out_reader,
                          char** error);
+// Same ownership, cancellation and result contract as sr_lance_reader_open.
+// Read only the supplied fragment IDs at an explicit, positive dataset version.
+// IDs are borrowed during open, must be unique and present in that snapshot.
+// Empty or invalid selections fail. Use sr_lance_reader_open for a full scan.
+int sr_lance_reader_open_fragments(SrLanceString dataset_uri, uint64_t version, const uint64_t* fragment_ids,
+                                   size_t fragment_count, const SrLanceString* columns, size_t column_count,
+                                   int32_t batch_size, int32_t cloud_type, const SrLanceStringPair* properties,
+                                   size_t property_count, SrLanceCancellation cancellation, SrLanceReader** out_reader,
+                                   char** error);
 // Returns 1=batch, 0=EOF, 2=pending (check cancellation and poll again), -1=error.
 // Outputs must be zero-initialized. On a batch, the caller must invoke each non-null
 // Arrow release callback exactly once before reusing its output. The caller retains
